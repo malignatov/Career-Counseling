@@ -87,6 +87,7 @@ export interface ResumeState {
 
 export const CHECKER_SYSTEM =
   "You audit an interview transcript against a checklist. Judge only from what the user actually said, and default to unsatisfied when evidence is missing or ambiguous. " +
+  "Grade each checklist item literally as written — the stage's broader goals or the flow of the conversation never tighten an item beyond its own text. " +
   "For every checklist item, list the entities it ranges over (the named models, stories, favorites — whatever the item counts or quantifies with 'each' or 'every'), judge each entity separately with a supporting quote from the transcript (truncate quotes to at most eight words), and set required_count to the minimum number of satisfied entities the item demands (null when the item names no count and no 'each'). " +
   "An 'each X' item demands every X the checklist expects, not every X mentioned so far — 'each of the three models' means three. " +
   "A statement the user explicitly applies to several entities at once ('all of them', 'I am like them…') is evidence for each of those entities; a statement about one entity is evidence for that entity alone. " +

@@ -2002,7 +2002,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
               }
             ],
             "done_when": [
-              "Each of the three models has a similarity or a difference, taken from the user's own words about THAT model — a comparison made about one model never counts for another."
+              "Each of the three models has a similarity or a difference, taken from the user's own words about that model, or from a statement the user explicitly made about all of them together — a comparison made about one model alone never counts for a different one."
             ]
           }
         ]
@@ -2011,7 +2011,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "extract",
-            "task": "Structure the models with descriptors in the order spoken. Guides are a different thing from models: a parent, or anyone else the user names whom the guardrails record as a guide rather than a role model, with the relationship they described. Someone listed as a model is never also a guide, and when no such person was named, guides is an empty array. Similarities and differences come only from the user's explicit comparison statements about THAT model — the answer they gave when asked about that model, or a statement naming it. Never carry a comparison from one model to another, however well it would fit. When a model was never compared in the transcript, leave its similarities and differences as empty arrays — never infer or paraphrase them from descriptors or other material.\n",
+            "task": "Structure the models with descriptors in the order spoken. Guides are a different thing from models: a parent, or anyone else the user names whom the guardrails record as a guide rather than a role model, with the relationship they described. Someone listed as a model is never also a guide, and when no such person was named, guides is an empty array. Similarities and differences come only from the user's explicit comparison statements about THAT model — the answer they gave when asked about that model, a statement naming it, or a statement the user explicitly applied to all models together (record that one for each model). Never carry a comparison made about one model alone to another, however well it would fit. When a model was never compared in the transcript, leave its similarities and differences as empty arrays — never infer or paraphrase them from descriptors or other material.\n",
             "model_tier": "small",
             "temperature": 0.2,
             "output_schema": {

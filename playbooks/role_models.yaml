@@ -101,8 +101,9 @@ elicit:
           then: Optionally ask what all three have in common.
       done_when:
         - Each of the three models has a similarity or a difference, taken from
-          the user's own words about THAT model — a comparison made about one
-          model never counts for another.
+          the user's own words about that model, or from a statement the user
+          explicitly made about all of them together — a comparison made about
+          one model alone never counts for a different one.
 
 induce:
   steps:
@@ -116,11 +117,13 @@ induce:
         empty array.
         Similarities and differences come only from the user's explicit
         comparison statements about THAT model — the answer they gave when
-        asked about that model, or a statement naming it. Never carry a
-        comparison from one model to another, however well it would fit. When
-        a model was never compared in the transcript, leave its similarities
-        and differences as empty arrays — never infer or paraphrase them from
-        descriptors or other material.
+        asked about that model, a statement naming it, or a statement the
+        user explicitly applied to all models together (record that one for
+        each model). Never carry a comparison made about one model alone to
+        another, however well it would fit. When a model was never compared
+        in the transcript, leave its similarities and differences as empty
+        arrays — never infer or paraphrase them from descriptors or other
+        material.
       model_tier: small
       temperature: 0.2
       output_schema:
