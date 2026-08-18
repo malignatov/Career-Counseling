@@ -159,7 +159,15 @@ export class OpenAICompatAdapter implements LlmAdapter {
       max_tokens: opts.maxTokens ?? (opts.jsonSchema ? 4096 : 1024),
       messages: [{ role: "system", content: opts.system }, ...opts.messages],
     };
-    if (opts.temperature !== undefined) body.temperature = opts.temperature;
+    const U = opts.tier === "small" ? "SMALL" : "LARGE";
+    // Per-tier temperature: "off" sends none (Vertex Gemini rejects the field
+    // outright, and require_parameters would then empty the route); a number
+    // overrides the call site; unset passes the engine's value through.
+    const tempCfg = (cfg(`LLM_${U}_TEMPERATURE`) ?? "").trim().toLowerCase();
+    if (tempCfg !== "off" && tempCfg !== "none") {
+      const t = tempCfg === "" ? opts.temperature : Number(tempCfg);
+      if (t !== undefined && !Number.isNaN(t)) body.temperature = t;
+    }
     const effort = this.reasoning(opts.tier);
     if (effort) body.reasoning_effort = effort;
     if (opts.jsonSchema) {
@@ -200,10 +208,14 @@ export class OpenAICompatAdapter implements LlmAdapter {
       // fence around who may serve at all. When the pinned host rate-limits,
       // OpenRouter falls through in-request — a slow answer instead of a
       // dead demo. LLM_ALLOW_PROVIDERS with a single name is the HARD lock.
-      const order = (cfg("LLM_ORDER_PROVIDERS") ?? "")
+      // Per-tier override before the global: a bake-off arm can pin the
+      // small tier to a candidate's host while the large tier stays inside
+      // the production fence. An explicitly EMPTY per-tier value clears the
+      // global for that tier.
+      const order = (cfg(`LLM_${U}_ORDER_PROVIDERS`) ?? cfg("LLM_ORDER_PROVIDERS") ?? "")
         .split(",").map((s) => s.trim()).filter(Boolean);
       if (order.length > 0) provider.order = order;
-      const allow = (cfg("LLM_ALLOW_PROVIDERS") ?? "")
+      const allow = (cfg(`LLM_${U}_ALLOW_PROVIDERS`) ?? cfg("LLM_ALLOW_PROVIDERS") ?? "")
         .split(",").map((s) => s.trim()).filter(Boolean);
       if (allow.length > 0) {
         provider.only = allow;

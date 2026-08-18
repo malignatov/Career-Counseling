@@ -66,6 +66,56 @@ test("a sustained outage exhausts the retries and reports the last status", asyn
   } finally { globalThis.fetch = realFetch; }
 });
 
+test("a per-tier pin overrides the global for its tier only", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.LLM_ORDER_PROVIDERS = "DeepInfra";
+  process.env.LLM_ALLOW_PROVIDERS = "DeepInfra,BaseTen";
+  process.env.LLM_SMALL_ORDER_PROVIDERS = "CoreWeave";
+  process.env.LLM_SMALL_ALLOW_PROVIDERS = "CoreWeave";
+  const bodies: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    bodies.push(JSON.parse(init.body));
+    return ok("ready");
+  }) as unknown as typeof fetch;
+  try {
+    const adapter = new OpenAICompatAdapter("openrouter");
+    await adapter.complete({ tier: "small", system: "s", messages: [{ role: "user", content: "u" }] });
+    await adapter.complete({ tier: "large", system: "s", messages: [{ role: "user", content: "u" }] });
+    const [small, large] = bodies.map((b) => b.provider as { order?: string[]; only?: string[] });
+    assert.deepEqual(small.only, ["CoreWeave"], "the candidate arm owns the small tier");
+    assert.deepEqual(small.order, ["CoreWeave"]);
+    assert.deepEqual(large.only, ["DeepInfra", "BaseTen"],
+      "the large tier must stay inside the production fence");
+    assert.deepEqual(large.order, ["DeepInfra"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.LLM_ORDER_PROVIDERS;
+    delete process.env.LLM_ALLOW_PROVIDERS;
+    delete process.env.LLM_SMALL_ORDER_PROVIDERS;
+    delete process.env.LLM_SMALL_ALLOW_PROVIDERS;
+  }
+});
+
+test("LLM_SMALL_TEMPERATURE=off drops the field for that tier only", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.LLM_SMALL_TEMPERATURE = "off";
+  const bodies: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_url: unknown, init: { body: string }) => {
+    bodies.push(JSON.parse(init.body));
+    return ok("ready");
+  }) as unknown as typeof fetch;
+  try {
+    const adapter = new OpenAICompatAdapter("openrouter");
+    await adapter.complete({ tier: "small", system: "s", temperature: 0.2, messages: [{ role: "user", content: "u" }] });
+    await adapter.complete({ tier: "large", system: "s", temperature: 0.2, messages: [{ role: "user", content: "u" }] });
+    assert.equal("temperature" in bodies[0], false, "Vertex-bound tier must not send temperature");
+    assert.equal(bodies[1].temperature, 0.2, "the other tier keeps the engine's value");
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.LLM_SMALL_TEMPERATURE;
+  }
+});
+
 test("the pinned host leads every request, inside the vetted fence", async () => {
   const realFetch = globalThis.fetch;
   process.env.LLM_ORDER_PROVIDERS = "DeepInfra";
