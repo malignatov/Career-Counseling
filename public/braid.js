@@ -1705,12 +1705,36 @@
     },
   };
   function captureCardEl(c, ctx, playbookId) {
+    if (playbookId === "early_recollections") return erClippingEl(c, ctx);
     const d = document.createElement("div");
     d.className = "br7-capture";
     const frag = (CAPTURE_FRAGMENTS[playbookId] ?? CAPTURE_FRAGMENTS.role_models)(c);
     const quotes = c.fields.map((f) => f.value).filter(Boolean);
     d.innerHTML = ctx.renderFields(frag, quotes, [], { playbook: playbookId ?? "role_models" });
     return d;
+  }
+
+  /* The ER clipping (design: br7-news-frozen). Card contract: title = the
+   * client's headline, fields[0] = the story (paragraphs on newlines),
+   * fields[1] = the feeling; n/count for the foot. Frozen form only — the
+   * live filling states arrive with the slots engine. */
+  function erClippingEl(c, ctx) {
+    const esc = ctx.esc;
+    const [story, feeling] = c.fields.map((f) => f.value);
+    const paras = String(story ?? "").split(/\n{2,}|\n/).map((p) => p.trim()).filter(Boolean);
+    const a = document.createElement("article");
+    a.className = "br7-news-clip";
+    a.dataset.frozen = "";
+    if (ctx.lang) a.lang = ctx.lang;
+    a.innerHTML =
+      (feeling ? `<p class="br7-news-kicker">${esc(feeling)}</p>` : "")
+      + `<h3 class="br7-news-hl">${esc(c.title ?? "")}</h3>`
+      + (feeling ? `<p class="br7-news-date">— ${esc(feeling)}</p>` : "")
+      + `<div class="br7-news-oxford"></div>`
+      + `<div class="br7-news-body">${paras.map((p) => `<p>${esc(p)}</p>`).join("")}</div>`
+      + `<div class="br7-news-foot"><span>${esc(ctx.t("er_clip_foot", c.n ?? 1, c.count ?? 3))}</span>`
+      + `<span class="br7-news-auth">✓ ${esc(ctx.t("models_heading_soft"))}</span></div>`;
+    return a;
   }
 
   function inlineMsg(kind, text, html) {
@@ -2490,6 +2514,37 @@
       pinBottom(box);
       const first = d.querySelector("textarea");
       if (first) setTimeout(() => { if (L.open) first.focus({ preventScroll: true }); }, 480);
+    },
+    /* Slots-mode live card: one clipping per story, keyed by n, updating in
+     * place as its slots fill — frozen (drop cap and all) when complete. */
+    cardState(state) {
+      const box = q7(".br7-msgs");
+      if (!box) return;
+      const card = {
+        title: state.values.headline ?? "",
+        heading: state.heading,
+        n: state.n,
+        count: state.count,
+        fields: [
+          { label: "body", value: state.values.body ?? "" },
+          { label: "feeling", value: state.values.feeling ?? "" },
+        ],
+      };
+      const fresh = erClippingEl(card, L.ctx);
+      if (!fresh) return;
+      if (!state.complete) {
+        fresh.removeAttribute("data-frozen");
+        fresh.classList.add("is-filling");
+        if (!card.title) {
+          const hl = fresh.querySelector(".br7-news-hl");
+          if (hl) { hl.textContent = state.heading; hl.classList.add("is-pending"); }
+        }
+      }
+      fresh.dataset.cardN = String(state.n);
+      const prev = box.querySelector(`[data-card-n="${state.n}"]`);
+      if (prev) prev.replaceWith(fresh);
+      else { box.appendChild(fresh); pushKnot(false); }
+      pinBottom(box);
     },
     closed() {
       if (!L.open || L.closing) return;

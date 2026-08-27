@@ -9,6 +9,7 @@ Cyrillic glyphs; Manrope is the Cyrillic-capable partner in every sans stack).
 | **Karla** | UI / chrome (Latin) | no — falls through to Manrope |
 | **Manrope** | UI / chrome (Cyrillic) | yes |
 | **Lora** | titles, node names, counselor voice, captions | yes |
+| **Playfair Display** (700 only) | ER newspaper-clipping headlines | yes |
 
 The `.woff2` files and `../fonts.css` were generated from the Google Fonts
 CSS2 API (`scripts/`-free, one-off): the API's `@font-face` blocks were fetched
@@ -24,6 +25,7 @@ All three families are licensed under the **SIL Open Font License 1.1**
 - Karla — https://fonts.google.com/specimen/Karla
 - Manrope — https://fonts.google.com/specimen/Manrope
 - Lora — https://fonts.google.com/specimen/Lora
+- Playfair Display — https://fonts.google.com/specimen/Playfair+Display
 
 Full license text: https://openfontlicense.org/
 

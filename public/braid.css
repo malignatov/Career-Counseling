@@ -776,3 +776,45 @@
 /* Replayed capture wearing the authorized readout — just breathing room;
    the dr-* cards bring their own visual language. */
 .br7-capture { margin: 10px 0; max-width: 560px; }
+
+/* ── ER newspaper clipping (design handoff br7-news-frozen) ──────────
+   The frozen form of an early recollection: the client's headline in the
+   display cut over their story as two-column body copy. Context-free —
+   identical in live chat, reopen, and the woven record. */
+#journey.braid-on, #braidSession {
+  --hair: rgba(239, 232, 218, .18);
+  --hair2: rgba(239, 232, 218, .42);
+  --pig-text: #7FA98B; /* pine, lifted for dark-ground legibility */
+}
+:root[data-theme="light"] #journey.braid-on,
+:root[data-theme="light"] #braidSession {
+  --hair: rgba(42, 38, 32, .16);
+  --hair2: rgba(42, 38, 32, .38);
+  --pig-text: #35624A;
+}
+.br7-news-kicker { display: none; font: 700 10.5px/1.4 Karla, Manrope, sans-serif; letter-spacing: .18em; text-transform: uppercase; color: var(--t4cnt); margin: 0 0 8px; }
+[data-feel="kicker"] .br7-news-kicker { display: block; }
+[data-feel="kicker"] .br7-news-date, [data-feel="hidden"] .br7-news-date { display: none; }
+.br7-news-clip {
+  border: 1px solid var(--t4bd); border-radius: 18px; background: none;
+  padding: 24px 26px 18px; margin: 10px 0; max-width: 560px;
+  color: var(--t4ink); font-family: Karla, Manrope, sans-serif;
+  --hface: "Playfair Display", Lora, serif;
+}
+[data-face="lora"] .br7-news-clip, .br7-news-clip[data-face="lora"] { --hface: Lora, serif; }
+.br7-news-hl { font-family: var(--hface); font-weight: 700; font-size: 29px; line-height: 1.12; letter-spacing: -.012em; color: var(--t4ink); margin: 0; text-wrap: balance; }
+[data-face="lora"] .br7-news-hl { letter-spacing: -.022em; }
+.br7-news-date { font: italic 500 13px/1.5 Lora, serif; color: var(--t4sub); margin: 7px 0 0; }
+.br7-news-oxford { margin: 14px 0 12px; border-top: 2.5px solid var(--t4ink); }
+.br7-news-oxford::after { content: ""; display: block; height: 1px; background: var(--t4ink); margin-top: 2.5px; }
+.br7-news-body { font: 400 13px/1.62 Lora, serif; color: var(--t4body); text-align: justify; hyphens: auto; -webkit-hyphens: auto; column-count: 2; column-gap: 22px; column-rule: 1px solid var(--hair); }
+.br7-news-body p { margin: 0 0 .7em; }
+.br7-news-body p:last-child { margin: 0; }
+.br7-news-clip[data-frozen] .br7-news-body p:first-of-type::first-letter { font-family: var(--hface); font-weight: 700; font-size: 46px; line-height: .82; float: left; padding: 5px 7px 0 0; color: var(--t4ink); }
+.br7-news-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--hair); font: 700 9.5px/1.5 Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4note); }
+.br7-news-auth { color: var(--pig-text); }
+/* Filling states: single column while the story lands; the pending headline
+   slot carries the story number quietly until the real one arrives. */
+.br7-news-clip.is-filling .br7-news-body { column-count: 1; }
+.br7-news-clip.is-filling .br7-news-auth { visibility: hidden; }
+.br7-news-hl.is-pending { font: 700 10.5px/1.4 Karla, Manrope, sans-serif; letter-spacing: .18em; text-transform: uppercase; color: var(--t4note); }
