@@ -2252,9 +2252,18 @@
     w.dataset.hist = "1";
     w.className = "br7-hist";
     // The full session log, amends included — each amend conversation gets
-    // its own caps-whisper divider.
+    // its own caps-whisper divider. Captured cards read back AS cards: the
+    // record shows exactly what the client saw, because both are the same
+    // render of the same transcript.
     let inAmend = false;
-    for (const turn of L.record ?? []) {
+    const turns = ctx.collapseCaptures?.(L.record ?? []) ?? L.record ?? [];
+    for (const turn of turns) {
+      if (turn.card) {
+        const cd = captureCardEl(turn.card, ctx, L.node?.id);
+        if (cd) { cd.style.animation = "none"; w.appendChild(cd); }
+        inAmend = false;
+        continue;
+      }
       const isAmend = String(turn.phase ?? "").startsWith("amend");
       if (isAmend && !inAmend) {
         const n = document.createElement("div");

@@ -1270,6 +1270,29 @@ window.BraidM = (() => {
     });
   }
 
+  /* A captured card in the mobile record: the shared renderer draws the
+   * entity card from the collapse descriptor — same picture as the chat. */
+  function mCaptureEl(c, nodeId, ctx) {
+    const vals = c.fields.map((f) => f.value).filter(Boolean);
+    let frag;
+    if (nodeId === "favorite_media") {
+      frag = { media: [{ title: c.title, named_order: c.n ?? 1, attractions: vals }] };
+    } else {
+      const [admire, same, different] = c.fields.map((f) => f.value);
+      frag = { models: [{
+        name: c.title,
+        named_order: c.n ?? 1,
+        descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
+        similarities: same ? [same] : [],
+        differences: different ? [different] : [],
+      }] };
+    }
+    const cd = document.createElement("div");
+    cd.className = "bm-capture";
+    cd.innerHTML = ctx.renderFields(frag, vals, [], { playbook: nodeId });
+    return cd;
+  }
+
   function toggleHist(e) {
     const note = e.currentTarget;
     const label = esc(t("braid_authored_whisper"));
@@ -1279,8 +1302,16 @@ window.BraidM = (() => {
     w.dataset.mhist = "1";
     w.className = "bm-hist";
     // The full session log, amends included, with a divider per amend run.
+    // Captured cards read back as cards — the record IS what was seen.
     let inAmend = false;
-    for (const turn of M.record ?? []) {
+    const turns = M.ctx?.collapseCaptures?.(M.record ?? []) ?? M.record ?? [];
+    for (const turn of turns) {
+      if (turn.card) {
+        const cd = mCaptureEl(turn.card, M.node?.id, M.ctx);
+        if (cd) { cd.style.animation = "none"; w.appendChild(cd); }
+        inAmend = false;
+        continue;
+      }
       const isAmend = String(turn.phase ?? "").startsWith("amend");
       if (isAmend && !inAmend) {
         const n = document.createElement("div");
@@ -1446,27 +1477,7 @@ window.BraidM = (() => {
                 // Same authorized presentation as everywhere: the shared
                 // renderer draws the entity card from the captured fields.
                 const box = document.querySelector(".bm-msgs");
-                if (box) {
-                  const c = e2.card;
-                  const vals = c.fields.map((f) => f.value).filter(Boolean);
-                  let frag;
-                  if (node.id === "favorite_media") {
-                    frag = { media: [{ title: c.title, named_order: c.n ?? 1, attractions: vals }] };
-                  } else {
-                    const [admire, same, different] = c.fields.map((f) => f.value);
-                    frag = { models: [{
-                      name: c.title,
-                      named_order: c.n ?? 1,
-                      descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
-                      similarities: same ? [same] : [],
-                      differences: different ? [different] : [],
-                    }] };
-                  }
-                  const cd = document.createElement("div");
-                  cd.className = "bm-capture";
-                  cd.innerHTML = ctx.renderFields(frag, vals, [], { playbook: node.id });
-                  box.appendChild(cd);
-                }
+                if (box) box.appendChild(mCaptureEl(e2.card, node.id, ctx));
                 continue;
               }
               const d = msgEl(e2.speaker === "user" ? "user" : "say", e2.text);
