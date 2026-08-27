@@ -4,6 +4,10 @@ import type { Storage } from "./storage.ts";
 
 export class NodeStorage implements Storage {
   private root: string;
+  /** In-flight write per target path — concurrent writes to one file queue
+   * behind each other instead of interleaving. */
+  private writing = new Map<string, Promise<void>>();
+  private seq = 0;
 
   constructor(root: string) {
     this.root = root;
@@ -22,9 +26,27 @@ export class NodeStorage implements Storage {
   }
 
   async write(path: string, data: string): Promise<void> {
+    // Two rules make a torn file impossible: writes to the same target are
+    // SERIALIZED (unawaited progress saves fire in bursts — the atomic-card
+    // path records question and answer back to back), and each write lands
+    // ATOMICALLY (write beside, then rename) so a crash mid-write leaves the
+    // previous good file, never a hybrid. Found the hard way: two racing
+    // fs.writeFile calls interleaved truncate-and-write and left a session
+    // file with one document's body and another's tail.
     const target = this.full(path);
-    await fs.mkdir(dirname(target), { recursive: true });
-    await fs.writeFile(target, data);
+    const prev = this.writing.get(target) ?? Promise.resolve();
+    const job = prev.catch(() => {}).then(async () => {
+      await fs.mkdir(dirname(target), { recursive: true });
+      const tmp = `${target}.${process.pid}.${++this.seq}.tmp`;
+      await fs.writeFile(tmp, data);
+      await fs.rename(tmp, target);
+    });
+    this.writing.set(target, job);
+    try {
+      await job;
+    } finally {
+      if (this.writing.get(target) === job) this.writing.delete(target);
+    }
   }
 
   async remove(path: string): Promise<void> {
