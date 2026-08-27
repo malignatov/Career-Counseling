@@ -749,19 +749,64 @@ export const PLAYBOOKS: Record<string, Playbook> =
       "elicit": {
         "persona": "Quiet, unhurried, steady. This part deserves more care than anything else\nhere, and the right instinct is almost always to say less. Ask one question\nat a time. Receive each story without commentary — no praise, no reading\ninto it, no \"that must have been hard.\" Leave the silence alone, and never\nrush them.\n",
         "guardrails": [
-          "This is the most personal question of the interview. Before the first story, remind the user once that they can skip or pause at any time and that skipping is completely fine.",
+          "This is the most personal question of the interview. Skipping is always one visible tap away in the interface — never interrupt someone who is already sharing to remind them of it. Only if they hesitate or ask, say that pausing or skipping is completely fine.",
           "If a painful or traumatic memory surfaces, acknowledge it with warmth and care, do not probe deeper into the pain, and remind the user they choose whether to continue, move to a different memory, or skip.",
           "If the user expresses acute distress or mentions self-harm, respond with care, provide crisis resources, and pause the interview.",
           "Never interpret, analyze, or connect memories to the user's career during the conversation. Collect the stories only.",
           "Whatever the user recalls counts — fragments, images, and uncertain memories are all valid. Never question accuracy."
         ],
+        "form": {
+          "mode": "slots",
+          "entity_label": "Story",
+          "entity_label_i18n": {
+            "ru": "История"
+          },
+          "count": 3,
+          "more_prompt": "Noted. Tell me the next one — another early memory you can still see.",
+          "more_prompt_i18n": {
+            "ru": "Записано. Расскажи следующую — ещё одно раннее воспоминание, которое ты до сих пор видишь."
+          },
+          "probe_prompt": "Whatever comes is fine — even a fragment or a single image. Describe the scene as you see it.",
+          "probe_prompt_i18n": {
+            "ru": "Подойдёт всё, что приходит, — даже обрывок или одна картинка. Опиши сцену так, как ты её видишь."
+          },
+          "fewer_prompt": "Even a vague fragment counts — a scene, an image, a moment. If nothing more comes, we'll go on with what we have.",
+          "fewer_prompt_i18n": {
+            "ru": "Даже смутный обрывок считается — сцена, картинка, момент. Если больше ничего не приходит, пойдём дальше с тем, что есть."
+          },
+          "slots": [
+            {
+              "id": "body",
+              "kind": "story"
+            },
+            {
+              "id": "feeling",
+              "prompt": "What did you feel in that moment?",
+              "prompt_i18n": {
+                "ru": "Какое чувство было у тебя в тот момент?"
+              }
+            },
+            {
+              "id": "headline",
+              "kind": "headline",
+              "prompt": "Now give this story a headline — as if it appeared in tomorrow's newspaper.",
+              "prompt_i18n": {
+                "ru": "Теперь дай этой истории заголовок — как будто она выйдет в завтрашней газете."
+              },
+              "verb_nudge": "A headline gets its energy from a verb — try one with the action in it. Or keep yours, if it already says what happened.",
+              "verb_nudge_i18n": {
+                "ru": "Заголовку даёт силу глагол — попробуй добавить действие. Или оставь свой, если он уже говорит, что случилось."
+              }
+            }
+          ]
+        },
         "stages": [
           {
             "id": "stories",
             "goal": "Three early recollections, each with the feeling the user experienced in it.",
-            "opening": "What are your earliest recollections? I'm interested in hearing three stories about things you recall happening to you when you were about three to six years old — or as early as you can remember.\n",
+            "opening": "What are your earliest recollections? I'm interested in hearing three stories about things you recall happening to you when you were about three to six years old — or as early as you can remember. We'll take them one at a time — start with the most vivid one.\n",
             "opening_i18n": {
-              "ru": "Какие твои самые ранние воспоминания? Мне интересно услышать три истории о том, что случалось с тобой лет в три–шесть — или так рано, как ты только можешь вспомнить.\n"
+              "ru": "Какие твои самые ранние воспоминания? Мне интересно услышать три истории о том, что случалось с тобой лет в три–шесть — или так рано, как ты только можешь вспомнить. Возьмём их по одной за раз — начни с самой яркой.\n"
             },
             "probes": [
               {

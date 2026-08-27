@@ -10,7 +10,7 @@ import { buildJourney, profilePrefix, type PlaybookSource } from "./journey.ts";
 import { MAP_NODES } from "./map.ts";
 import {
   authorizeLanguage, compiledPrompts, playbookPurpose, runInduce, stageOpening,
-  type FormPayload, type FormResult, type ReviewAction, type SessionIO, type SessionLang,
+  type CardState, type FormPayload, type FormResult, type ReviewAction, type SessionIO, type SessionLang,
 } from "./engine.ts";
 import {
   manualFormSchema, manualWarnings, verbatimSource, loadExchange, buildManualSession, reconstructManualAnswers,
@@ -521,6 +521,7 @@ wss.on("connection", (ws, req) => {
               pendingForms.push({ resolve, reject });
               send({ type: "form", payload });
             }),
+          cardState: (state: CardState) => send({ type: "card_state", state }),
         }
       : {}),
   };

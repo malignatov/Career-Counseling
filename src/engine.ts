@@ -1,5 +1,5 @@
 import type {
-  Artifact, ChatTurn, ExchangeEntry, FormFieldSpec, FormSpec, InduceStep, Playbook, Stage,
+  Artifact, ChatTurn, ExchangeEntry, FormFieldSpec, FormSpec, InduceStep, Playbook, SlotSpec, Stage,
 } from "./types.ts";
 import type { LlmAdapter } from "./llm.ts";
 import { borrowedAcrossEntities, gatherMarked, verbatimViolations } from "./verbatim.ts";
@@ -43,6 +43,21 @@ export interface SessionIO {
   /** Atomic capture card. Absent on surfaces without cards — the engine then
    * keeps the classic interview regardless of flags. */
   form?(payload: FormPayload): Promise<FormResult>;
+  /** Slots-mode card state: the surface renders/updates one live card per
+   * entity as its slots fill. Fire-and-forget display, never awaited. */
+  cardState?(state: CardState): void;
+}
+
+/** The live card a slots-mode capture fills beside the conversation. */
+export interface CardState {
+  /** Which entity this card is (1-based) — the surface keys elements on it. */
+  n: number;
+  count: number;
+  heading: string;
+  /** Slot values so far, by slot id (e.g. body, feeling, headline). */
+  values: Record<string, string>;
+  /** All slots filled — the surface freezes the card. */
+  complete: boolean;
 }
 
 /** A card put in front of the user: labeled inputs, chip actions, or both.
@@ -391,8 +406,10 @@ export async function runElicit(
   // Atomic capture: with the flag on, a card-capable surface, and a playbook
   // that declares a form, the whole elicit runs mechanically — the user's
   // words land in fields, doneness is arithmetic, and no judge is consulted.
-  if (cfg("CC_FORM_CAPTURE") === "1" && pb.elicit?.form && io.form) {
-    return runFormElicit(pb, llm, io, resume, lang);
+  if (cfg("CC_FORM_CAPTURE") === "1" && pb.elicit?.form) {
+    const f = pb.elicit.form;
+    if (f.mode === "slots" && io.cardState) return runSlotsElicit(pb, llm, io, resume, lang);
+    if (f.mode !== "slots" && io.form) return runFormElicit(pb, llm, io, resume, lang);
   }
   const exchange: ExchangeEntry[] = resume ? [...resume.exchange] : [];
   // Graceful-skip bookkeeping: a session where no stage ever completed and
@@ -871,6 +888,255 @@ function nameQuerySystem(spec: FormSpec): string {
     "no_more: true ONLY when the user says they cannot think of anything else or that they have named everything. " +
     "Never invent a name. Use empty arrays when there is none."
   );
+}
+
+/* ── slots mode: a fixed baked question sequence, answered in chat ────────
+ * The card fills itself beside the conversation. Three narrow model calls
+ * carry the whole node (benched 22/24 on the small tier): classify a story
+ * turn, check a headline for a verb, suggest headlines on a blank. */
+
+const SLOT_STORY_SYSTEM =
+  "The user was asked to tell one early childhood memory as a story. Classify their ONE message. Return JSON only. " +
+  "stores: true when the message tells or continues a memory (any length, any language) — it will be kept verbatim as the story. " +
+  "false for questions back, meta-talk, or saying they cannot recall. " +
+  "no_more: true ONLY when they say they cannot remember any more stories or have none left.";
+
+const SLOT_VERB_SYSTEM =
+  "You check ONE newspaper-style headline the user just offered. Return JSON only: {has_verb: boolean, blank: boolean}. " +
+  "has_verb: true when the headline contains a verb in any form that carries action — a finite verb, a participle used as the action, or a clear verbal predicate in any language. A purely nominal headline with no action word is false. " +
+  "blank: true ONLY when the message is not a headline at all — the user says they cannot think of one or asks for help.";
+
+const SLOT_SUGGEST_SYSTEM =
+  "The user told this early memory and cannot think of a headline. Suggest exactly three newspaper-style headlines for it, in the user's language. " +
+  "Every headline MUST contain a verb — the action carries the meaning. Short, no analysis, drawn from the story's own events. " +
+  'Return JSON only: {"headlines": ["...", "...", "..."]}';
+
+interface SlotStory { values: Record<string, string>; complete: boolean }
+
+async function runSlotsElicit(
+  pb: Playbook,
+  llm: LlmAdapter,
+  io: SessionIO,
+  resume?: ResumeState,
+  lang?: SessionLang,
+): Promise<ElicitResult> {
+  const spec = pb.elicit!.form!;
+  const slots = spec.slots ?? [];
+  const anchor = pb.elicit!.stages[0];
+  const exchange: ExchangeEntry[] = resume ? [...resume.exchange] : [];
+  const record = (speaker: "interviewer" | "user", text: string): void => {
+    exchange.push({ speaker, text });
+    if (exchange.some((e) => e.speaker === "user")) io.onTurn?.(exchange, 0);
+  };
+  const say = (text: string): void => { record("interviewer", text); io.say(text); };
+
+  const entityLabel = loc(spec.entity_label, spec.entity_label_i18n, lang);
+  const morePrompt = loc(spec.more_prompt, spec.more_prompt_i18n, lang);
+  const fewerPrompt = loc(spec.fewer_prompt ?? "", spec.fewer_prompt_i18n, lang) || pick(FORM_COPY.fewer, lang);
+  const probePrompt = loc(spec.probe_prompt ?? "", spec.probe_prompt_i18n, lang) || pick(FORM_COPY.probe, lang);
+  const slotPrompt = (s: SlotSpec): string => loc(s.prompt ?? "", s.prompt_i18n, lang);
+  const suggestLead = lang?.code === "ru" ? "Может быть:" : "Maybe:";
+  const minN = spec.min ?? spec.count;
+
+  const stories: SlotStory[] = [];
+  const pushState = (): void => {
+    const i = stories.length - 1;
+    if (i < 0) return;
+    io.cardState?.({
+      n: i + 1,
+      count: spec.count,
+      heading: `${entityLabel} ${i + 1}/${spec.count}`,
+      values: { ...stories[i].values },
+      complete: stories[i].complete,
+    });
+  };
+
+  // ---- resume: the baked prompts are constants, so slot state is a pure
+  // function of the transcript. A user entry belongs to the slot whose
+  // prompt precedes it; a body answer counts as STORED only when the next
+  // interviewer line moved on to the feeling slot (rejections were followed
+  // by the probe or the fewer-line); a headline followed by the verb nudge
+  // was the verbless first try — the answer after the nudge is the one kept.
+  const bodySlot = slots[0];
+  const promptKind = (text: string): string => {
+    for (const s of slots.slice(1)) if (text === slotPrompt(s)) return s.id;
+    const last = slots[slots.length - 1];
+    if (last && (text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang) || text.startsWith(suggestLead))) return last.id;
+    if (text === morePrompt || text === fewerPrompt || text === probePrompt || text.includes(stageOpening(anchor, lang))) return bodySlot?.id ?? "body";
+    return "";
+  };
+  if (exchange.length > 0) {
+    let cur: SlotStory | null = null;
+    let pending = "";
+    for (let i = 0; i < exchange.length; i++) {
+      const e = exchange[i];
+      if (e.speaker === "interviewer") {
+        const k = promptKind(e.text);
+        if (k) pending = k;
+        continue;
+      }
+      if (!pending) continue;
+      if (pending === (bodySlot?.id ?? "body")) {
+        const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
+        if (nx && slots[1] && nx.text === slotPrompt(slots[1])) {
+          cur = { values: { [bodySlot.id]: e.text }, complete: false };
+          stories.push(cur);
+        }
+      } else if (cur) {
+        const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
+        const last = slots[slots.length - 1];
+        const isNudged = pending === last?.id && nx
+          && nx.text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang);
+        if (!isNudged) cur.values[pending] = e.text;
+      }
+      pending = "";
+    }
+    for (const st of stories) st.complete = slots.every((s) => s.id in st.values);
+    for (let i = 0; i < stories.length; i++) {
+      io.cardState?.({ n: i + 1, count: spec.count, heading: `${entityLabel} ${i + 1}/${spec.count}`, values: { ...stories[i].values }, complete: stories[i].complete });
+    }
+  }
+
+  if (exchange.length === 0) {
+    const opener = [
+      GREETINGS[lang?.code ?? "en"] ?? GREETINGS.en,
+      stagePreamble(anchor, lang),
+      stageOpening(anchor, lang),
+    ].filter(Boolean).join("\n\n");
+    exchange.push({ speaker: "interviewer", text: opener });
+    (io.sayAnchor ?? io.say)(opener);
+  }
+
+  const askUser = async (): Promise<string | { cmd: "quit" | "simulate" | "skip" }> => {
+    const answer = await io.ask("you");
+    const t = answer.trim();
+    if (t === "/quit") return { cmd: "quit" };
+    if (t === "/simulateAuthorize") return { cmd: "simulate" };
+    if (t === "/skip") return { cmd: "skip" };
+    return answer;
+  };
+  const finishCmd = (cmd: "quit" | "simulate" | "skip"): ElicitResult | null => {
+    if (cmd === "quit") return { exchange, userWords: userWords(exchange), aborted: true };
+    if (cmd === "simulate") {
+      io.note("(simulated authorize — closing the node with an empty object)");
+      return { exchange, userWords: userWords(exchange), aborted: false, simulated: true };
+    }
+    return null; // skip is contextual
+  };
+  const extractSafe = async (opts: Parameters<LlmAdapter["complete"]>[0]): Promise<Record<string, unknown>> => {
+    try { return extractJson(await llm.complete(opts)) as Record<string, unknown>; }
+    catch { return {}; }
+  };
+
+  let fewerNudged = false;
+  let emptyStreak = 0;
+  outer: while (stories.length < spec.count) {
+    // The current story: resume may leave one mid-slot.
+    let cur = stories[stories.length - 1];
+    if (!cur || cur.complete) {
+      // ---- body slot: told in chat, classified, stored verbatim.
+      if (stories.length > 0 && exchange[exchange.length - 1]?.text !== morePrompt
+        && exchange[exchange.length - 1]?.text !== fewerPrompt) {
+        say(morePrompt);
+      }
+      for (;;) {
+        const a = await askUser();
+        if (typeof a !== "string") {
+          const r = finishCmd(a.cmd);
+          if (r) return r;
+          // /skip while collecting: nothing at all → graceful skip; else done collecting.
+          if (!userWords(exchange).trim() && stories.length === 0) {
+            io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
+            return { exchange, userWords: "", aborted: false, skipped: true };
+          }
+          break outer;
+        }
+        record("user", a);
+        const p = await extractSafe({
+          tier: "small", system: SLOT_STORY_SYSTEM, temperature: 0,
+          messages: [{ role: "user", content: a }],
+          jsonSchema: { type: "object", required: ["stores", "no_more"], properties: { stores: { type: "boolean" }, no_more: { type: "boolean" } } },
+        });
+        if (p.stores === true) {
+          cur = { values: { [slots[0].id]: a }, complete: false };
+          stories.push(cur);
+          emptyStreak = 0;
+          pushState();
+          break;
+        }
+        if (p.no_more === true && stories.length > 0) {
+          // One "even a fragment counts" nudge below min; a second decline ends.
+          if (!fewerNudged && stories.length < minN) { fewerNudged = true; say(fewerPrompt); continue; }
+          break outer;
+        }
+        if (p.no_more === true) emptyStreak = 2;
+        if (++emptyStreak >= 3) {
+          io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
+          return { exchange, userWords: userWords(exchange), aborted: false, skipped: true };
+        }
+        say(probePrompt);
+      }
+      continue; // re-enter with cur set
+    }
+
+    // ---- remaining slots of the current story, in order.
+    for (const s of slots.slice(1)) {
+      if (s.id in cur.values) continue;
+      if (exchange[exchange.length - 1]?.text !== slotPrompt(s)) say(slotPrompt(s));
+      if (s.kind === "headline") {
+        let nudged = false;
+        for (;;) {
+          const a = await askUser();
+          if (typeof a !== "string") {
+            const r = finishCmd(a.cmd);
+            if (r) return r;
+            cur.values[s.id] = ""; // skip the headline — the record shows the story
+            break;
+          }
+          record("user", a);
+          const v = await extractSafe({
+            tier: "small", system: SLOT_VERB_SYSTEM, temperature: 0,
+            messages: [{ role: "user", content: a }],
+            jsonSchema: { type: "object", required: ["has_verb", "blank"], properties: { has_verb: { type: "boolean" }, blank: { type: "boolean" } } },
+          });
+          if (v.blank === true) {
+            // The book's move: offer a few and shape together — the typed
+            // reply (picked, edited, or their own) is the headline.
+            const sug = await extractSafe({
+              tier: "small", system: SLOT_SUGGEST_SYSTEM, temperature: 0.4,
+              messages: [{ role: "user", content: cur.values[slots[0].id] ?? "" }],
+              jsonSchema: { type: "object", required: ["headlines"], properties: { headlines: { type: "array", minItems: 3, maxItems: 3, items: { type: "string" } } } },
+            });
+            const list = Array.isArray(sug.headlines) ? sug.headlines as string[] : [];
+            if (list.length) { say(`${suggestLead} ${list.join(" · ")}`); continue; }
+          }
+          if (v.has_verb === false && v.blank !== true && !nudged && s.verb_nudge) {
+            // One-shot and advisory: the next answer stands, verb or not.
+            nudged = true;
+            say(loc(s.verb_nudge, s.verb_nudge_i18n, lang));
+            continue;
+          }
+          cur.values[s.id] = a;
+          break;
+        }
+      } else {
+        const a = await askUser();
+        if (typeof a !== "string") {
+          const r = finishCmd(a.cmd);
+          if (r) return r;
+          cur.values[s.id] = ""; // slot declined
+        } else {
+          record("user", a);
+          cur.values[s.id] = a;
+        }
+      }
+      pushState();
+    }
+    cur.complete = slots.every((sl) => sl.id in cur!.values);
+    pushState();
+  }
+
+  return { exchange, userWords: userWords(exchange), aborted: false, skipped: stories.length === 0 };
 }
 
 /** The enriching follow-up as a closed-choice contract: the playbook names

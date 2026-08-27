@@ -389,3 +389,136 @@ test("role_models keeps the plain mirror — no enrich question, no extra ask", 
   assert.ok(!out.exchange.some((e) => e.text.includes("go to first")), "no enrich for a spec without one");
   assert.equal(out.aborted, false);
 });
+
+// ── slots mode: ER — three baked questions, the card fills itself ─────────
+
+const erPb = PLAYBOOKS.early_recollections;
+import type { CardState } from "../src/engine.ts";
+
+interface SlotScript { story?: { stores: boolean; no_more: boolean }; verb?: { has_verb: boolean; blank: boolean }; heads?: string[] }
+function slotLlm(script: SlotScript[]): LlmAdapter {
+  return {
+    describe: () => "fake",
+    complete: async (opts: { jsonSchema?: { properties?: Record<string, unknown> } }) => {
+      const props = opts.jsonSchema?.properties ?? {};
+      if ("results" in props) throw new Error("the judge was consulted in slots mode");
+      const next = script.shift();
+      if (!next) throw new Error("slot llm called with an empty script");
+      if ("stores" in props) return JSON.stringify(next.story);
+      if ("has_verb" in props) return JSON.stringify(next.verb);
+      if ("headlines" in props) return JSON.stringify({ headlines: next.heads });
+      throw new Error("unexpected call shape");
+    },
+  } as unknown as LlmAdapter;
+}
+
+function slotIo(asks: string[]) {
+  const states: CardState[] = [];
+  const io = {
+    said: [] as string[],
+    states,
+    say: (t: string) => io.said.push(t),
+    sayAnchor: (t: string) => io.said.push(t),
+    note: () => {},
+    ask: async () => {
+      const a = asks.shift();
+      if (a === undefined) throw new Error("ask called with an empty script");
+      return a;
+    },
+    cardState: (s: CardState) => { states.push(s); },
+  } as unknown as SessionIO & { said: string[]; states: CardState[] };
+  return io;
+}
+
+test("slots: one story fills body, feeling, headline — the card freezes", async () => {
+  const io = slotIo([
+    "I hid under the stairs and everyone was looking for me.",
+    "Scared and thrilled at once.",
+    "Boy Vanishes on Purpose",
+    "that's all I remember",
+    "really nothing",
+  ]);
+  const llm = slotLlm([
+    { story: { stores: true, no_more: false } },
+    { verb: { has_verb: true, blank: false } },
+    { story: { stores: false, no_more: true } },
+    { story: { stores: false, no_more: true } },
+  ]);
+  const out = await runElicit(erPb, llm, io);
+  assert.equal(out.skipped, false);
+  const last = io.states[io.states.length - 1];
+  assert.equal(last.complete, true);
+  assert.equal(last.values.headline, "Boy Vanishes on Purpose");
+  assert.equal(last.values.body, "I hid under the stairs and everyone was looking for me.");
+  assert.equal(last.values.feeling, "Scared and thrilled at once.");
+  assert.ok(io.said.some((s) => s.includes("fragment counts")), "the below-min nudge spoke once");
+  assert.ok(out.exchange.some((e) => e.text === "Boy Vanishes on Purpose"), "answers live in the transcript");
+});
+
+test("slots: a verbless headline gets ONE advisory nudge, then their word stands", async () => {
+  const io = slotIo([
+    "A story about the gate.",
+    "pride",
+    "The Long Way Around",
+    "The Long Way Around, I like it",
+    "no more",
+    "truly",
+  ]);
+  const llm = slotLlm([
+    { story: { stores: true, no_more: false } },
+    { verb: { has_verb: false, blank: false } },
+    { verb: { has_verb: false, blank: false } }, // still verbless — stands anyway
+    { story: { stores: false, no_more: true } },
+    { story: { stores: false, no_more: true } },
+  ]);
+  const out = await runElicit(erPb, llm, io);
+  const nudges = io.said.filter((s) => s.includes("energy from a verb") || s.includes("глагол"));
+  assert.equal(nudges.length, 1, "one-shot, never a gate");
+  const last = io.states[io.states.length - 1];
+  assert.equal(last.values.headline, "The Long Way Around, I like it");
+  assert.equal(out.skipped, false);
+});
+
+test("slots: a blank earns three verb-bearing suggestions in chat", async () => {
+  const io = slotIo([
+    "The smoke over the field story.",
+    "worry",
+    "I can't think of one",
+    "Girl Spots the Smoke First",
+    "no more",
+    "really",
+  ]);
+  const llm = slotLlm([
+    { story: { stores: true, no_more: false } },
+    { verb: { has_verb: false, blank: true } },
+    { heads: ["Girl Spots the Smoke First", "Mother Doubts the Warning", "Child Sees What Others Miss"] },
+    { verb: { has_verb: true, blank: false } },
+    { story: { stores: false, no_more: true } },
+    { story: { stores: false, no_more: true } },
+  ]);
+  const out = await runElicit(erPb, llm, io);
+  assert.ok(io.said.some((s) => s.startsWith("Maybe:") && s.includes("Mother Doubts")), "suggestions offered");
+  const last = io.states[io.states.length - 1];
+  assert.equal(last.values.headline, "Girl Spots the Smoke First");
+  assert.ok(!out.aborted);
+});
+
+test("slots: flag off keeps ER classic; no cardState surface keeps it classic too", async () => {
+  delete process.env.CC_FORM_CAPTURE;
+  let sawChecker = false;
+  const llm = {
+    describe: () => "fake",
+    complete: async (opts: { jsonSchema?: { properties?: Record<string, unknown> } }) => {
+      if (opts.jsonSchema && "results" in (opts.jsonSchema.properties ?? {})) {
+        sawChecker = true;
+        return JSON.stringify({ results: [], skip_requested: false, skip_quote: "", say: "" });
+      }
+      return "Tell me more.";
+    },
+  } as unknown as LlmAdapter;
+  const io = slotIo(["a memory", "/quit"]);
+  const out = await runElicit(erPb, llm, io);
+  assert.ok(sawChecker, "classic judge ran without the flag");
+  assert.equal(io.states.length, 0);
+  assert.equal(out.aborted, true);
+});

@@ -47,11 +47,36 @@ export interface FormFieldSpec {
   label_i18n?: Record<string, string>;
 }
 
+/** One slot of a slots-mode capture: a baked question asked in chat, whose
+ * answer is stored verbatim into the entity's card. */
+export interface SlotSpec {
+  id: string;
+  /** Baked question (empty for the first slot of the first entity — the
+   * anchor asks it; and for later entities the more_prompt does). */
+  prompt?: string;
+  prompt_i18n?: Record<string, string>;
+  /** "story": answers are classified {stores, no_more} before storing.
+   * "headline": answers get the one-shot advisory verb check, and a blank
+   * earns model suggestions. Absent: store any non-empty answer. */
+  kind?: "story" | "headline";
+  /** One-shot advisory line when a headline arrives without a verb. */
+  verb_nudge?: string;
+  verb_nudge_i18n?: Record<string, string>;
+}
+
 /** Atomic capture: the stage's material arrives through per-entity cards
  * instead of a judged conversation. The user's words go into the fields and
  * the fields go into the transcript verbatim — doneness is arithmetic
- * (count cards filled), never a model's verdict. */
+ * (count cards filled), never a model's verdict.
+ *
+ * Two modes: the default (mention → extraction → editable card) and
+ * `mode: "slots"` — a fixed baked question sequence answered in chat, each
+ * answer stored by a narrow call while the card fills itself beside the
+ * conversation. */
 export interface FormSpec {
+  mode?: "slots";
+  /** Slots-mode question sequence (used instead of `fields`). */
+  slots?: SlotSpec[];
   /** What one entity is called in the card header (e.g. "Model"). */
   entity_label: string;
   entity_label_i18n?: Record<string, string>;

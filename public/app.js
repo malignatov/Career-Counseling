@@ -607,6 +607,7 @@ function connect(id, { resuming = false, review = false, surface } = {}) {
     else if (msg.type === "ask") wsSurface.ask(msg.text);
     else if (msg.type === "review") wsSurface.review(msg.payload);
     else if (msg.type === "form") wsSurface.form?.(msg.payload);
+    else if (msg.type === "card_state") wsSurface.cardState?.(msg.state);
     else if (msg.type === "done") wsSurface.done(msg.text);
   };
 
