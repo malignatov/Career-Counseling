@@ -36,6 +36,10 @@ const ENTITY_SECTIONS = [
  *  back to the field's own name, in ink, with no trailing phrase. */
 const SECTION_COPY = {
   role_models: { models: ["models_heading", "models_heading_soft"] },
+  favorite_media: { media: ["media_heading", "media_heading_soft"] },
+  // The code stays visible — transparency — but framed as what it is: a
+  // practitioner's filing key, not a verdict the client must evaluate.
+  preferred_settings: { riasec: ["riasec_heading", "riasec_heading_soft"] },
 };
 
 /** The salience pass: artifact-wide, so it reads as its own section. */

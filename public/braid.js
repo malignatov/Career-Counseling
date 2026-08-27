@@ -1680,23 +1680,36 @@
     document.fonts?.ready?.then(() => { box.scrollTop = box.scrollHeight; }).catch(() => {});
   }
 
-  /* A replayed capture wears the AUTHORIZED presentation: the same person
-   * card the review shows — eyebrow, chips, the Like you / Unlike you duo —
-   * built by the shared renderer from the captured fields. The values are
-   * verbatim by construction, so they mark as the client's exact words. */
-  function captureCardEl(c, ctx) {
+  /* A replayed capture wears the AUTHORIZED presentation: the same entity
+   * card the review shows, built by the shared renderer from the captured
+   * fields. Values are verbatim by construction, so they mark as the
+   * client's exact words. Per-playbook fragment shapes; unknown playbooks
+   * fall back to the role_models person card. */
+  const CAPTURE_FRAGMENTS = {
+    role_models(c) {
+      const [admire, same, different] = c.fields.map((f) => f.value);
+      return { models: [{
+        name: c.title,
+        named_order: c.n ?? 1,
+        descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
+        similarities: same ? [same] : [],
+        differences: different ? [different] : [],
+      }] };
+    },
+    favorite_media(c) {
+      return { media: [{
+        title: c.title,
+        named_order: c.n ?? 1,
+        attractions: c.fields.map((f) => f.value).filter(Boolean),
+      }] };
+    },
+  };
+  function captureCardEl(c, ctx, playbookId) {
     const d = document.createElement("div");
     d.className = "br7-capture";
-    const [admire, same, different] = c.fields.map((f) => f.value);
-    const entity = {
-      name: c.title,
-      named_order: c.n ?? 1,
-      descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
-      similarities: same ? [same] : [],
-      differences: different ? [different] : [],
-    };
+    const frag = (CAPTURE_FRAGMENTS[playbookId] ?? CAPTURE_FRAGMENTS.role_models)(c);
     const quotes = c.fields.map((f) => f.value).filter(Boolean);
-    d.innerHTML = ctx.renderFields({ models: [entity] }, quotes, [], { playbook: "role_models" });
+    d.innerHTML = ctx.renderFields(frag, quotes, [], { playbook: playbookId ?? "role_models" });
     return d;
   }
 
@@ -2427,10 +2440,25 @@
       const finish = (action, fields) => {
         if (d.dataset.sent) return;
         d.dataset.sent = "1";
-        d.querySelectorAll("textarea,button").forEach((el) => { el.disabled = true; });
-        d.classList.add("is-sent");
         L.ctx.voice?.sent?.(); // a dictation turn in a field went with the card
         L.ctx.wsSend({ type: "form_result", action, fields });
+        // The editable card becomes the authorized-presentation card in
+        // place — the live chat then reads exactly like the replayed one.
+        if (fields && payload.heading && (payload.fields ?? []).length) {
+          const nm = /(\d+)\/(\d+)/.exec(payload.heading ?? "");
+          const c = {
+            title: payload.title,
+            heading: payload.heading,
+            n: nm ? Number(nm[1]) : 1,
+            fields: (payload.fields ?? [])
+              .map((f) => ({ label: f.label, value: (fields[f.id] ?? "").trim() }))
+              .filter((f) => f.value),
+          };
+          const pretty = captureCardEl(c, L.ctx, L.node?.id);
+          if (pretty) { d.replaceWith(pretty); pinBottom(q7(".br7-msgs")); return; }
+        }
+        d.querySelectorAll("textarea,button").forEach((el) => { el.disabled = true; });
+        d.classList.add("is-sent");
       };
       d.addEventListener("click", (e) => {
         const chip = e.target.closest?.("[data-chip]");
@@ -2567,7 +2595,7 @@
           const replay = ctx.collapseCaptures?.(saved.exchange ?? []) ?? saved.exchange ?? [];
           for (const e of replay) {
             if (e.card) {
-              const d = captureCardEl(e.card, ctx);
+              const d = captureCardEl(e.card, ctx, node.id);
               const box = q7(".br7-msgs");
               if (box && d) { box.appendChild(d); pinBottom(box); }
               pushKnot(false); // one submission, one knot — same as live
@@ -3150,7 +3178,7 @@
           const replay = ctx.collapseCaptures?.(saved.exchange ?? []) ?? saved.exchange ?? [];
           for (const e of replay) {
             if (e.card) {
-              const cd = captureCardEl(e.card, ctx);
+              const cd = captureCardEl(e.card, ctx, node.id);
               const cbox = el(".t5-msgs");
               if (cbox && cd) cbox.appendChild(cd);
               continue;

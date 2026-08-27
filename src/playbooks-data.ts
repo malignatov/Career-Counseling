@@ -956,13 +956,46 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "Never suggest what might attract the user to something — the attraction must be stated in their words.",
           "Do not interpret or classify anything during the conversation; collect only."
         ],
+        "form": {
+          "entity_label": "Favorite",
+          "entity_label_i18n": {
+            "ru": "Фаворит"
+          },
+          "count": 3,
+          "min": 2,
+          "more_prompt": "Noted! What else do you keep returning to?",
+          "more_prompt_i18n": {
+            "ru": "Записано! А к чему ещё ты регулярно возвращаешься?"
+          },
+          "extract_hint": "regular favorites the user keeps returning to — series or shows, games, YouTube channels, sites, podcasts, magazines",
+          "probe_prompt": "Series, games, channels, blogs, podcasts — anything you keep coming back to counts.",
+          "probe_prompt_i18n": {
+            "ru": "Сериалы, игры, каналы, блоги, подкасты — считается всё, к чему ты возвращаешься снова и снова."
+          },
+          "fewer_prompt": "Two favorites are enough — a third helps if one comes to mind. Anything else you keep returning to? If not, we'll go on.",
+          "fewer_prompt_i18n": {
+            "ru": "Двух фаворитов достаточно — третий поможет, если вспомнится. Есть ещё что-то, к чему ты возвращаешься? Если нет — пойдём дальше."
+          },
+          "fields": [
+            {
+              "id": "attractions",
+              "label": "What do you like about it? What attracts you to it?",
+              "label_i18n": {
+                "ru": "Что тебе в этом нравится? Что притягивает?"
+              }
+            }
+          ],
+          "enrich": {
+            "instructions": "Pick the ONE case that fits and ask its question: (1) the favorite spans many topics — a news site, a general magazine, a variety channel: ask which part or section they go to first; (2) their stated attraction is a broad word (fun, interesting, relaxing, cool): ask what specifically — the moment or element they enjoy most; (3) otherwise: ask about the moment, episode, or detail they enjoy most."
+          }
+        },
         "stages": [
           {
             "id": "collect",
             "goal": "Two or three favorite media the user returns to regularly.",
-            "opening": "What do you keep returning to — series or shows, games, YouTube channels? Which ones?\n",
+            "opening": "What do you keep returning to — series or shows, games, YouTube channels? We'll take two or three, one at a time — start with your absolute favorite.\n",
             "opening_i18n": {
-              "ru": "К чему ты регулярно возвращаешься — сериалы или передачи, игры, YouTube-каналы? Что именно?\n"
+              "ru": "К чему ты регулярно возвращаешься — сериалы или передачи, игры, YouTube-каналы? Возьмём два-три, по одному за раз — начни с самого любимого.\n"
             },
             "probes": [
               {
@@ -1070,98 +1103,29 @@ export const PLAYBOOKS: Record<string, Playbook> =
                 }
               }
             }
-          },
-          {
-            "id": "riasec",
-            "task": "Classify each favorite's STATED ATTRACTION into the RIASEC taxonomy using only the book's definitions: R Realistic (mechanical, outdoor, making and repairing), I Investigative (scientific, analytic, solving mysteries), A Artistic (creative, aesthetic, performing), S Social (caring, conversational, educational), E Enterprising (managerial, political, persuasive), C Conventional (office, organizing, systematized). Reference examples: This Old House is R, CSI is I, America's Got Talent is A, Friends is S, Shark Tank is E, Martha Stewart is C. The code follows the user's stated attraction, never the title's genre or your own reading of the medium: a science-fiction series loved because \"the shows are imaginative\" is A, even though science fiction sounds Investigative; a magazine read for its politics sections is E, because the pull is the political world, not the act of reading or analysis. When attraction and genre disagree, the attraction wins. overall_codes are the one or two codes that dominate the stated attractions.\n",
-            "model_tier": "small",
-            "temperature": 0.2,
-            "output_schema": {
-              "type": "object",
-              "required": [
-                "classified",
-                "overall_codes"
-              ],
-              "properties": {
-                "classified": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "required": [
-                      "title",
-                      "code",
-                      "rationale"
-                    ],
-                    "properties": {
-                      "title": {
-                        "type": "string"
-                      },
-                      "code": {
-                        "type": "string",
-                        "enum": [
-                          "R",
-                          "I",
-                          "A",
-                          "S",
-                          "E",
-                          "C"
-                        ]
-                      },
-                      "rationale": {
-                        "type": "string"
-                      }
-                    }
-                  }
-                },
-                "overall_codes": {
-                  "type": "array",
-                  "minItems": 1,
-                  "maxItems": 2,
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "R",
-                      "I",
-                      "A",
-                      "S",
-                      "E",
-                      "C"
-                    ]
-                  }
-                }
-              }
-            }
           }
         ]
       },
       "confirm": {
         "present": "structured_review",
-        "authorize_language": "Your favorites, and your own words for what pulls you in — plus a first rough read on the setting. Fix anything that feels off before we build on it.\n",
+        "authorize_language": "Your favorites, and your own words for what pulls you in. Fix anything that feels off before we build on it.\n",
         "authorize_language_i18n": {
-          "ru": "Твои любимые вещи и твои слова о том, чем они цепляют, — плюс первая грубая прикидка среды. Поправь всё, что звучит не так, прежде чем мы будем на этом строить.\n"
+          "ru": "Твои любимые вещи и твои слова о том, чем они цепляют. Поправь всё, что звучит не так, прежде чем мы будем на этом строить.\n"
         }
       },
       "artifact": {
         "schema": {
           "type": "object",
           "required": [
-            "media",
-            "classified",
-            "overall_codes"
+            "media"
           ],
           "properties": {
             "media": {
               "type": "array"
-            },
-            "classified": {
-              "type": "array"
-            },
-            "overall_codes": {
-              "type": "array"
             }
           }
         },
-        "render": "{{#each media}}• {{title}} ({{medium}}): {{#each attractions}}{{this}}; {{/each}}{{/each}}\nCodes: {{overall_codes}}\n"
+        "render": "{{#each media}}• {{title}} ({{medium}}): {{#each attractions}}{{this}}; {{/each}}{{/each}}\n"
       }
     },
     "favorite_story": {
@@ -1796,7 +1760,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "analyze",
-            "task": "From the favorite_media artifact, describe the user's preferred occupational settings along the book's four dimensions — the places they want to be in, the people they want around them, the problems they prefer to address, and the procedures they like to use. Ground every dimension in the user's stated attractions and quote their words where they carry the meaning. Confirm or refine the RIASEC codes from the media artifact, basing each code on the stated attraction rather than the title. Assign only the one or two dominant codes the attractions clearly express: never infer an additional code from intellectual tone, from analysis-flavored language in your own descriptions, or from the user's current studies, abilities, or achievements — attraction is the only evidence that counts. Treat social-company attractions ('my friends play it', 'we watch together') as evidence about the people the user wants around them — never as attraction to the activity's own content. Account for every attraction present in the media artifact: each one either contributes to a dimension or a code, or is set aside for a reason that is true — never assert an attraction was not stated when it was. Close with a short second-person niche statement — the kind of stage on which this user can perform themselves.\n",
+            "task": "From the favorite_media artifact, describe the user's preferred occupational settings along the book's four dimensions — the places they want to be in, the people they want around them, the problems they prefer to address, and the procedures they like to use. Ground every dimension in the user's stated attractions and quote their words where they carry the meaning. Assign RIASEC codes fresh, from the stated attractions alone, using only the book's definitions: R Realistic (mechanical, outdoor, making and repairing), I Investigative (scientific, analytic, solving mysteries), A Artistic (creative, aesthetic, performing), S Social (caring, conversational, educational), E Enterprising (managerial, political, persuasive), C Conventional (office, organizing, systematized). The code follows the user's stated attraction, never a title's genre or your own reading of the medium: a science-fiction series loved because \"the shows are imaginative\" is A, even though science fiction sounds Investigative; when attraction and genre disagree, the attraction wins. Assign only the one or two dominant codes the attractions clearly express: never infer an additional code from intellectual tone, from analysis-flavored language in your own descriptions, or from the user's current studies, abilities, or achievements — attraction is the only evidence that counts. Treat social-company attractions ('my friends play it', 'we watch together') as evidence about the people the user wants around them — never as attraction to the activity's own content. Account for every attraction present in the media artifact: each one either contributes to a dimension or a code, or is set aside for a reason that is true — never assert an attraction was not stated when it was. Close with a short second-person niche statement — the kind of stage on which this user can perform themselves.\n",
             "model_tier": "small",
             "output_schema": {
               "type": "object",
@@ -1945,9 +1909,9 @@ export const PLAYBOOKS: Record<string, Playbook> =
             "ru": "Модель"
           },
           "count": 3,
-          "more_prompt": "Who else did you admire back then?",
+          "more_prompt": "Noted! Who else did you admire back then?",
           "more_prompt_i18n": {
-            "ru": "А кем ещё ты восхищался в те годы?"
+            "ru": "Записано! А кем ещё ты восхищался в те годы?"
           },
           "fields": [
             {
@@ -1984,9 +1948,9 @@ export const PLAYBOOKS: Record<string, Playbook> =
           {
             "id": "collect",
             "goal": "Three admired figures from around age six, none of them parents.",
-            "opening": "Who did you admire when you were about six years old? Tell me about her or him.\n",
+            "opening": "Who did you admire when you were about six years old? We'll gather three, one at a time — start with the one who mattered most, and tell me about her or him.\n",
             "opening_i18n": {
-              "ru": "Кто был твоим кумиром, когда тебе было лет шесть? Расскажи мне о нём — или о ней.\n"
+              "ru": "Кто был твоим кумиром, когда тебе было лет шесть? Мы соберём троих, по одному за раз — начни с того, кто значил больше всех, и расскажи мне о нём — или о ней.\n"
             },
             "probes": [
               {

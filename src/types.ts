@@ -56,10 +56,25 @@ export interface FormSpec {
   entity_label: string;
   entity_label_i18n?: Record<string, string>;
   count: number;
+  /** Fewest entities the step accepts without a nudge (default: count). */
+  min?: number;
   /** Asked in chat between entities ("Who else did you admire back then?"). */
   more_prompt: string;
   more_prompt_i18n?: Record<string, string>;
+  /** What the extraction call is pulling names of — one line of subject
+   * matter ("childhood role models; a parent is recorded separately"). */
+  extract_hint?: string;
+  /** Said when a message yields no name (fallback: the engine's generic line). */
+  probe_prompt?: string;
+  probe_prompt_i18n?: Record<string, string>;
+  /** The single nudge when the user stops below min (fallback: engine's). */
+  fewer_prompt?: string;
+  fewer_prompt_i18n?: Record<string, string>;
   fields: FormFieldSpec[];
+  /** One enriching follow-up per entity, asked in chat after its card. The
+   * instructions are a narrow closed-choice contract (case 1/2/3 → one short
+   * question) so the smallest models carry it reliably. */
+  enrich?: { instructions: string };
   /** Optional single closing field about all entities together. */
   shared?: FormFieldSpec;
 }

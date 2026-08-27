@@ -569,9 +569,6 @@ const FORM_COPY = {
     en: (name: string) => `${name} clearly matters — I'll keep them close, as a guide. And besides your parents, who did you admire back then?`,
     ru: (name: string) => `${name} явно много значит — запишу как наставника, это отдельная роль. А кроме родителей — кем ты восхищался в те годы?`,
   },
-  updated: { en: "(updated)", ru: "(дополнено)" },
-  addMore: { en: "Add more", ru: "Дополнить" },
-  next: { en: "Next", ru: "Дальше" },
   fewer: {
     en: "The method works best with three — anyone else at all? A character from a book or a cartoon counts too. If not, we'll go on with what we have.",
     ru: "Метод лучше всего работает с тремя — есть ещё кто-нибудь? Герой книги или мультфильма тоже считается. Если нет — пойдём дальше с тем, что есть.",
@@ -657,6 +654,8 @@ async function runFormElicit(
     const opener = [
       GREETINGS[lang?.code ?? "en"] ?? GREETINGS.en,
       stagePreamble(anchor, lang),
+      // The anchor itself carries the one-at-a-time framing — one wording,
+      // asked of everyone on every path, word for word.
       stageOpening(anchor, lang),
     ].filter(Boolean).join("\n\n");
     exchange.push({ speaker: "interviewer", text: opener });
@@ -666,8 +665,9 @@ async function runFormElicit(
   const finish = (): ElicitResult =>
     ({ exchange, userWords: userWords(exchange), aborted: false, skipped: done.length === 0 });
 
-  // One entity through its card, mirror line, and add-or-next chips.
-  const captureEntity = async (name: string, alreadyIssued = false): Promise<"ok" | "quit"> => {
+  // One entity through its card, mirror line (plus the optional enriching
+  // question), and add-or-next chips.
+  const captureEntity = async (name: string, alreadyIssued = false): Promise<"ok" | "quit" | "simulate"> => {
     const n = done.length + 1;
     if (!alreadyIssued) {
       record("interviewer", formIssueEntry(spec, n, name, lang));
@@ -684,9 +684,43 @@ async function runFormElicit(
     }
     io.onTurn?.(exchange, 0);
     done.push(name);
-    // The only prose call left: one warm mirror of the user's own written
-    // words. It may fail or come back empty — the flow never stalls on it.
-    const mirror = async (body: string) => {
+    // The one prose moment per card: a warm mirror — and, when the playbook
+    // asks for it, ONE narrowly-scoped enriching question in the same call.
+    // Any failure or empty string just moves on; the flow never stalls.
+    const body = formPairs(spec, name, values, lang).map((p) => `${p.q}\n${p.a}`).join("\n\n");
+    if (spec.enrich) {
+      let mirrorText = "";
+      let question = "";
+      try {
+        const parsed = extractJson(await llm.complete({
+          tier: "small",
+          system: formVoiceSystem(pb, name, lang) + "\n\n" + enrichDuty(spec, name),
+          temperature: 0.2,
+          messages: [{ role: "user", content: body }],
+          jsonSchema: {
+            type: "object",
+            required: ["mirror", "question"],
+            properties: { mirror: { type: "string" }, question: { type: "string" } },
+          },
+        })) as { mirror?: string; question?: string };
+        mirrorText = (parsed.mirror ?? "").trim();
+        question = (parsed.question ?? "").trim();
+      } catch { /* the card speaks for itself */ }
+      if (mirrorText) { record("interviewer", mirrorText); io.say(mirrorText); }
+      if (question) {
+        // The question is recorded only WITH its answer — a crash between
+        // the two costs nothing on resume (the entity already stands).
+        io.say(question);
+        const enrichAns = await io.ask("you");
+        const t = enrichAns.trim();
+        if (t === "/quit") return "quit";
+        if (t === "/simulateAuthorize") return "simulate";
+        if (t && t !== "/skip") {
+          record("interviewer", question);
+          record("user", enrichAns);
+        }
+      }
+    } else {
       try {
         const comment = (await llm.complete({
           tier: "small",
@@ -695,44 +729,28 @@ async function runFormElicit(
         })).trim();
         if (comment) { record("interviewer", comment); io.say(comment); }
       } catch { /* the card speaks for itself */ }
-    };
-    await mirror(formPairs(spec, name, values, lang).map((p) => `${p.q}\n${p.a}`).join("\n\n"));
-    for (;;) {
-      const chip = await io.form!({
-        title: name,
-        fields: [],
-        actions: [
-          { id: "add", label: pick(FORM_COPY.addMore, lang) },
-          { id: "next", label: pick(FORM_COPY.next, lang) },
-        ],
-      });
-      if (chip.action !== "add") return "ok";
-      const again = await io.form!({
-        title: name,
-        heading: `${loc(spec.entity_label, spec.entity_label_i18n, lang)} ${n}/${spec.count}`,
-        fields: spec.fields.map((f) => ({ id: f.id, label: loc(f.label, f.label_i18n, lang), value: values[f.id] ?? "" })),
-      });
-      // Only what actually changed re-enters the record, as fresh pairs.
-      const changed = new Set<string>();
-      for (const [k, v] of Object.entries(again.fields ?? {})) {
-        if ((v ?? "").trim() && v !== values[k]) changed.add(k);
-        values[k] = v;
-      }
-      for (const p of formPairs(spec, name, values, lang, changed)) {
-        exchange.push({ speaker: "interviewer", text: `${pick(FORM_COPY.updated, lang)} ${p.q}` });
-        exchange.push({ speaker: "user", text: p.a });
-      }
-      if (changed.size > 0) io.onTurn?.(exchange, 0);
     }
+    // No chip step: a submitted card IS the decision to move on. The frozen
+    // card takes its place in the chat and the next mention prompt follows.
+    return "ok";
   };
 
+  const closeEarly = (r: "quit" | "simulate"): ElicitResult => {
+    if (r === "simulate") io.note("(simulated authorize — closing the node with an empty object)");
+    return { exchange, userWords: userWords(exchange), aborted: r === "quit", simulated: r === "simulate" };
+  };
   if (pendingForm) {
     const r = await captureEntity(pendingForm, true);
-    if (r === "quit") return { exchange, userWords: userWords(exchange), aborted: true };
+    if (r !== "ok") return closeEarly(r);
   }
 
   let emptyStreak = 0;
   let nudged = false;
+  // The step accepts min without protest; the single nudge fires only below
+  // it. Playbook copy wins over the engine's generic lines.
+  const minN = spec.min ?? spec.count;
+  const nudgeLine = loc(spec.fewer_prompt ?? "", spec.fewer_prompt_i18n, lang) || pick(FORM_COPY.fewer, lang);
+  const probeLine = loc(spec.probe_prompt ?? "", spec.probe_prompt_i18n, lang) || pick(FORM_COPY.probe, lang);
   while (done.length < spec.count) {
     let mention = pendingMention;
     pendingMention = null;
@@ -742,7 +760,7 @@ async function runFormElicit(
         // The floor may already hold this question — a resumed conversation
         // ends on it, and the nudge asks it in its own words. Never twice.
         const last = exchange[exchange.length - 1]?.text;
-        if (last !== prompt && last !== pick(FORM_COPY.fewer, lang)) {
+        if (last !== prompt && last !== nudgeLine) {
           record("interviewer", prompt);
           io.say(prompt);
         }
@@ -770,7 +788,7 @@ async function runFormElicit(
     try {
       pulled = extractJson(await llm.complete({
         tier: "small",
-        system: NAME_PULL_SYSTEM,
+        system: nameQuerySystem(spec),
         temperature: 0,
         messages: [{ role: "user", content: mention }],
         jsonSchema: {
@@ -795,12 +813,12 @@ async function runFormElicit(
     const fresh = (pulled.names ?? []).filter((n) => n.trim() && !done.includes(n));
     if (fresh.length === 0 && (pulled.parents ?? []).length === 0) {
       if (pulled.no_more && done.length > 0) {
-        // One gentle nudge toward the full three; a second "no one" is final.
-        if (!nudged && done.length < spec.count) {
+        // One gentle nudge toward the full set; a second "no one" is final —
+        // and stopping at min was never a protest-worthy choice at all.
+        if (!nudged && done.length < minN) {
           nudged = true;
-          const line = pick(FORM_COPY.fewer, lang);
-          record("interviewer", line);
-          io.say(line);
+          record("interviewer", nudgeLine);
+          io.say(nudgeLine);
           continue;
         }
         break;
@@ -810,24 +828,22 @@ async function runFormElicit(
         io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
         return { exchange, userWords: userWords(exchange), aborted: false, skipped: true };
       }
-      const probe = pick(FORM_COPY.probe, lang);
-      record("interviewer", probe);
-      io.say(probe);
+      record("interviewer", probeLine);
+      io.say(probeLine);
       continue;
     }
     emptyStreak = 0;
     for (const name of fresh.slice(0, spec.count - done.length)) {
       const r = await captureEntity(name);
-      if (r === "quit") return { exchange, userWords: userWords(exchange), aborted: true };
+      if (r !== "ok") return closeEarly(r);
     }
     // "Just Lincoln, that's it" — a name and a closing in the same breath;
-    // the same single nudge applies before accepting fewer than the count.
+    // the same single nudge applies before accepting fewer than min.
     if (pulled.no_more && done.length > 0) {
-      if (!nudged && done.length < spec.count) {
+      if (!nudged && done.length < minN) {
         nudged = true;
-        const line = pick(FORM_COPY.fewer, lang);
-        record("interviewer", line);
-        io.say(line);
+        record("interviewer", nudgeLine);
+        io.say(nudgeLine);
         continue;
       }
       break;
@@ -844,12 +860,30 @@ async function runFormElicit(
   return finish();
 }
 
-const NAME_PULL_SYSTEM =
-  "You extract names from ONE message in a counseling conversation about childhood role models. Return JSON only. " +
-  "names: figures the user presents as someone they admired — real people, relatives, teachers, fictional or cartoon characters, animal characters all count — in the order mentioned, each in the user's own wording. " +
-  "parents: any figure the user identifies as their own parent (mom, my father, ...). A parent never appears in names. " +
-  "no_more: true ONLY when the user says they cannot think of anyone else or that they have named everyone. " +
-  "Never invent a name. Use empty arrays when there is none.";
+function nameQuerySystem(spec: FormSpec): string {
+  const hint = spec.extract_hint?.trim()
+    ?? "childhood role models — real people, relatives, teachers, fictional or cartoon characters, animal characters all count";
+  return (
+    "You extract names from ONE message in a counseling conversation. " +
+    `The user is being asked to name: ${hint}. Return JSON only. ` +
+    "names: what the user actually names, in the order mentioned, each in the user's own wording. " +
+    "parents: any figure the user identifies as their own parent (mom, my father, ...). A parent never appears in names. " +
+    "no_more: true ONLY when the user says they cannot think of anything else or that they have named everything. " +
+    "Never invent a name. Use empty arrays when there is none."
+  );
+}
+
+/** The enriching follow-up as a closed-choice contract: the playbook names
+ * the cases, the engine pins the shape — one short question, their language,
+ * the entity by name. Narrow enough for the smallest models. */
+function enrichDuty(spec: FormSpec, name: string): string {
+  return (
+    `Additionally return "question": exactly ONE short follow-up question about ${name}, in the user's language, mentioning ${name} by name. ` +
+    `${spec.enrich!.instructions.trim()} ` +
+    "One sentence ending in a question mark — no analysis, no advice, no second question. " +
+    'Return JSON only: {"mirror": "...", "question": "..."} — mirror is the reflection described above and never contains a question.'
+  );
+}
 
 /** The persona keeps its voice for the one prose moment left per card. */
 function formVoiceSystem(pb: Playbook, name: string, lang?: SessionLang): string {

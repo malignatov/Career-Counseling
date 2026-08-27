@@ -1444,21 +1444,27 @@ window.BraidM = (() => {
             for (const e2 of replay) {
               if (e2.card) {
                 // Same authorized presentation as everywhere: the shared
-                // renderer draws the person card from the captured fields.
+                // renderer draws the entity card from the captured fields.
                 const box = document.querySelector(".bm-msgs");
                 if (box) {
-                  const [admire, same, different] = e2.card.fields.map((f) => f.value);
-                  const entity = {
-                    name: e2.card.title,
-                    named_order: e2.card.n ?? 1,
-                    descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
-                    similarities: same ? [same] : [],
-                    differences: different ? [different] : [],
-                  };
+                  const c = e2.card;
+                  const vals = c.fields.map((f) => f.value).filter(Boolean);
+                  let frag;
+                  if (node.id === "favorite_media") {
+                    frag = { media: [{ title: c.title, named_order: c.n ?? 1, attractions: vals }] };
+                  } else {
+                    const [admire, same, different] = c.fields.map((f) => f.value);
+                    frag = { models: [{
+                      name: c.title,
+                      named_order: c.n ?? 1,
+                      descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
+                      similarities: same ? [same] : [],
+                      differences: different ? [different] : [],
+                    }] };
+                  }
                   const cd = document.createElement("div");
                   cd.className = "bm-capture";
-                  cd.innerHTML = ctx.renderFields({ models: [entity] },
-                    e2.card.fields.map((f) => f.value).filter(Boolean), [], { playbook: "role_models" });
+                  cd.innerHTML = ctx.renderFields(frag, vals, [], { playbook: node.id });
                   box.appendChild(cd);
                 }
                 continue;

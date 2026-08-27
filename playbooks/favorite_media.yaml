@@ -40,16 +40,62 @@ elicit:
     - Never suggest what might attract the user to something — the attraction
       must be stated in their words.
     - Do not interpret or classify anything during the conversation; collect only.
+  # Atomic capture (CC_FORM_CAPTURE=1 on a card-capable surface): one favorite
+  # at a time — named in chat, one card for what attracts them to it. The
+  # stages below remain the classic interview and the definition of the step.
+  form:
+    entity_label: Favorite
+    entity_label_i18n:
+      ru: Фаворит
+    count: 3
+    min: 2
+    more_prompt: Noted! What else do you keep returning to?
+    more_prompt_i18n:
+      ru: Записано! А к чему ещё ты регулярно возвращаешься?
+    extract_hint: >-
+      regular favorites the user keeps returning to — series or shows, games,
+      YouTube channels, sites, podcasts, magazines
+    probe_prompt: Series, games, channels, blogs, podcasts — anything you keep
+      coming back to counts.
+    probe_prompt_i18n:
+      ru: Сериалы, игры, каналы, блоги, подкасты — считается всё, к чему ты
+        возвращаешься снова и снова.
+    fewer_prompt: Two favorites are enough — a third helps if one comes to
+      mind. Anything else you keep returning to? If not, we'll go on.
+    fewer_prompt_i18n:
+      ru: Двух фаворитов достаточно — третий поможет, если вспомнится. Есть ещё
+        что-то, к чему ты возвращаешься? Если нет — пойдём дальше.
+    fields:
+      - id: attractions
+        label: What do you like about it? What attracts you to it?
+        label_i18n:
+          ru: Что тебе в этом нравится? Что притягивает?
+    # One enriching follow-up per favorite, after its card — the book's own
+    # follow-ups, scoped as a three-case choice so the smallest models can
+    # carry it. The answer lands in the transcript next to its question and
+    # the extract step sweeps it into that favorite's attractions.
+    enrich:
+      instructions: >-
+        Pick the ONE case that fits and ask its question: (1) the favorite
+        spans many topics — a news site, a general magazine, a variety
+        channel: ask which part or section they go to first; (2) their
+        stated attraction is a broad word (fun, interesting, relaxing,
+        cool): ask what specifically — the moment or element they enjoy
+        most; (3) otherwise: ask about the moment, episode, or detail they
+        enjoy most.
+
   stages:
     - id: collect
       goal: Two or three favorite media the user returns to regularly.
       opening: >
         What do you keep returning to — series or shows, games, YouTube
-        channels? Which ones?
+        channels? We'll take two or three, one at a time — start with your
+        absolute favorite.
       opening_i18n:
         ru: >
           К чему ты регулярно возвращаешься — сериалы или передачи, игры,
-          YouTube-каналы? Что именно?
+          YouTube-каналы? Возьмём два-три, по одному за раз — начни с самого
+          любимого.
       probes:
         - when: the user doesn't watch or play much
           then: Ask which websites they visit again and again.
@@ -116,65 +162,22 @@ induce:
                   minItems: 1
                   items: { type: string, x-verbatim: true }
                 named_order: { type: integer }
-    - id: riasec
-      task: >
-        Classify each favorite's STATED ATTRACTION into the RIASEC taxonomy
-        using only the book's definitions: R Realistic (mechanical, outdoor,
-        making and repairing), I Investigative (scientific, analytic, solving
-        mysteries), A Artistic (creative, aesthetic, performing), S Social
-        (caring, conversational, educational), E Enterprising (managerial,
-        political, persuasive), C Conventional (office, organizing,
-        systematized). Reference examples: This Old House is R, CSI is I,
-        America's Got Talent is A, Friends is S, Shark Tank is E, Martha
-        Stewart is C. The code follows the user's stated attraction, never the
-        title's genre or your own reading of the medium: a science-fiction
-        series loved because "the shows are imaginative" is A, even though
-        science fiction sounds Investigative; a magazine read for its politics
-        sections is E, because the pull is the political world, not the act of
-        reading or analysis. When attraction and genre disagree, the
-        attraction wins. overall_codes are the one or two codes that dominate
-        the stated attractions.
-      model_tier: small
-      temperature: 0.2
-      output_schema:
-        type: object
-        required: [classified, overall_codes]
-        properties:
-          classified:
-            type: array
-            items:
-              type: object
-              required: [title, code, rationale]
-              properties:
-                title: { type: string }
-                code: { type: string, enum: [R, I, A, S, E, C] }
-                rationale: { type: string }
-          overall_codes:
-            type: array
-            minItems: 1
-            maxItems: 2
-            items: { type: string, enum: [R, I, A, S, E, C] }
-
 confirm:
   present: structured_review
   authorize_language: >
-    Your favorites, and your own words for what pulls you in — plus a first
-    rough read on the setting. Fix anything that feels off before we build on it.
+    Your favorites, and your own words for what pulls you in. Fix anything
+    that feels off before we build on it.
 
   authorize_language_i18n:
     ru: >
-      Твои любимые вещи и твои слова о том, чем они цепляют, — плюс первая
-      грубая прикидка среды. Поправь всё, что звучит не так, прежде чем мы будем
-      на этом строить.
+      Твои любимые вещи и твои слова о том, чем они цепляют. Поправь всё, что
+      звучит не так, прежде чем мы будем на этом строить.
 
 artifact:
   schema:
     type: object
-    required: [media, classified, overall_codes]
+    required: [media]
     properties:
       media: { type: array }
-      classified: { type: array }
-      overall_codes: { type: array }
   render: |
     {{#each media}}• {{title}} ({{medium}}): {{#each attractions}}{{this}}; {{/each}}{{/each}}
-    Codes: {{overall_codes}}

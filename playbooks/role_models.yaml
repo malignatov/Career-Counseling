@@ -58,9 +58,9 @@ elicit:
     entity_label_i18n:
       ru: Модель
     count: 3
-    more_prompt: Who else did you admire back then?
+    more_prompt: Noted! Who else did you admire back then?
     more_prompt_i18n:
-      ru: А кем ещё ты восхищался в те годы?
+      ru: Записано! А кем ещё ты восхищался в те годы?
     fields:
       - id: admire
         label: What did you admire about them — what were they like, through
@@ -85,12 +85,14 @@ elicit:
     - id: collect
       goal: Three admired figures from around age six, none of them parents.
       opening: >
-        Who did you admire when you were about six years old? Tell me about her
-        or him.
+        Who did you admire when you were about six years old? We'll gather
+        three, one at a time — start with the one who mattered most, and tell
+        me about her or him.
       opening_i18n:
         ru: >
-          Кто был твоим кумиром, когда тебе было лет шесть? Расскажи мне о нём —
-          или о ней.
+          Кто был твоим кумиром, когда тебе было лет шесть? Мы соберём троих,
+          по одному за раз — начни с того, кто значил больше всех, и расскажи
+          мне о нём — или о ней.
       probes:
         - when: the user can't think of anyone
           then: Suggest the model need not be famous — a relative, neighbor,

@@ -28,6 +28,9 @@ function fakeLlm(pulls: Pull[]): LlmAdapter {
         if (!next) throw new Error("extraction called with an empty script");
         return JSON.stringify(next);
       }
+      if ("mirror" in props) {
+        return JSON.stringify({ mirror: "Warm words about what you wrote.", question: "Which part of it do you go to first?" });
+      }
       return "Warm words about what you wrote.";
     },
   } as unknown as LlmAdapter;
@@ -62,7 +65,6 @@ function fakeIo(asks: string[], forms: FormResult[]): FakeIO {
 
 const fill = (admire: string, same: string, different: string): FormResult =>
   ({ action: "submit", fields: { admire, same, different } });
-const next: FormResult = { action: "next" };
 const sharedAnswer = (v: string): FormResult => ({ action: "submit", fields: { shared_by_all: v } });
 
 beforeEach(() => { process.env.CC_FORM_CAPTURE = "1"; });
@@ -72,9 +74,9 @@ test("three mentions become three cards, verbatim in the transcript, no judge", 
   const io = fakeIo(
     ["I admired Lincoln.", "Also Edison.", "And Walt Disney."],
     [
-      fill("He never gave up", "I keep going too", "He spoke up, I do not yet"), next,
-      fill("Imaginative and practical", "I love building things", "He told people what to do"), next,
-      fill("Built imaginative worlds", "I want to build worlds too", "He had a whole studio"), next,
+      fill("He never gave up", "I keep going too", "He spoke up, I do not yet"),
+      fill("Imaginative and practical", "I love building things", "He told people what to do"),
+      fill("Built imaginative worlds", "I want to build worlds too", "He had a whole studio"),
       sharedAnswer("They all made themselves heard"),
     ],
   );
@@ -86,6 +88,8 @@ test("three mentions become three cards, verbatim in the transcript, no judge", 
   const out = await runElicit(pb, llm, io);
   assert.equal(out.skipped, false);
   assert.equal(out.aborted, false);
+  assert.ok(io.said[0].includes("one at a time"),
+    "the anchor itself carries the one-at-a-time framing");
   const text = out.exchange.map((e) => e.text).join("\n");
   for (const marker of ["[Model 1/3] Lincoln", "[Model 2/3] Edison", "[Model 3/3] Walt Disney"]) {
     assert.ok(text.includes(marker), `transcript carries ${marker}`);
@@ -101,7 +105,7 @@ test("three mentions become three cards, verbatim in the transcript, no judge", 
 test("one message naming all three yields three cards and no extra asks", async () => {
   const io = fakeIo(
     ["Lincoln, Edison and Disney."],
-    [fill("a", "b", "c"), next, fill("a", "b", "c"), next, fill("a", "b", "c"), next, sharedAnswer("")],
+    [fill("a", "b", "c"), fill("a", "b", "c"), fill("a", "b", "c"), sharedAnswer("")],
   );
   const llm = fakeLlm([{ names: ["Lincoln", "Edison", "Disney"], parents: [], no_more: false }]);
   const out = await runElicit(pb, llm, io);
@@ -111,7 +115,7 @@ test("one message naming all three yields three cards and no extra asks", async 
 test("a parent becomes a guide line, never a card", async () => {
   const io = fakeIo(
     ["My mother.", "Then Lincoln.", "really, no one else"],
-    [fill("a", "b", "c"), next, sharedAnswer("")],
+    [fill("a", "b", "c"), sharedAnswer("")],
   );
   const llm = fakeLlm([
     { names: [], parents: ["your mother"], no_more: false },
@@ -128,7 +132,7 @@ test("a parent becomes a guide line, never a card", async () => {
 test("'no one else' gets one nudge, then closes to the shared question", async () => {
   const io = fakeIo(
     ["Lincoln.", "no one else really", "really no one"],
-    [fill("a", "b", "c"), next, sharedAnswer("just him")],
+    [fill("a", "b", "c"), sharedAnswer("just him")],
   );
   const llm = fakeLlm([
     { names: ["Lincoln"], parents: [], no_more: false },
@@ -139,6 +143,8 @@ test("'no one else' gets one nudge, then closes to the shared question", async (
   assert.equal(out.skipped, false);
   assert.ok(out.exchange.some((e) => e.text.includes("works best with three")), "the single nudge appeared");
   assert.ok(out.exchange.some((e) => e.text === "just him"));
+  assert.ok(io.formPayloads.every((p) => (p.fields ?? []).length > 0),
+    "no chip-only payloads — a submitted card moves straight on");
 });
 
 test("/skip with nothing shared closes the step as skipped", async () => {
@@ -164,6 +170,8 @@ test("flag off = the classic interview, cards never shown", async () => {
   const io = fakeIo(["Lincoln", "/quit"], []);
   const out = await runElicit(pb, llm, io);
   assert.equal(io.formPayloads.length, 0, "no cards without the flag");
+  assert.ok(io.said[0].includes("one at a time"),
+    "one anchor wording on every path — the classic hears it too");
   assert.ok(sawChecker, "the judge runs on the classic path");
   assert.equal(out.aborted, true);
 });
@@ -176,7 +184,7 @@ test("resume with a pending card re-issues it without a duplicate marker", async
   ];
   const io = fakeIo(
     ["no one else", "really"],
-    [fill("x", "y", "z"), next, sharedAnswer("")],
+    [fill("x", "y", "z"), sharedAnswer("")],
   );
   const llm = fakeLlm([
     { names: [], parents: [], no_more: true },
@@ -190,7 +198,7 @@ test("resume with a pending card re-issues it without a duplicate marker", async
 test("an unparseable extraction probes instead of crashing", async () => {
   const io = fakeIo(
     ["someone from my childhood", "Lincoln", "that's all", "truly no one"],
-    [fill("a", "b", "c"), next, sharedAnswer("")],
+    [fill("a", "b", "c"), sharedAnswer("")],
   );
   const raws = [
     "not json at all",
@@ -211,30 +219,6 @@ test("an unparseable extraction probes instead of crashing", async () => {
   assert.equal(out.skipped, false);
 });
 
-test("the add-more chip reopens the card prefilled and records an update", async () => {
-  const io = fakeIo(
-    ["Lincoln.", "no one else", "really no one"],
-    [
-      fill("first pass", "s", "d"),
-      { action: "add" },
-      { action: "submit", fields: { admire: "first pass, and his speeches", same: "s", different: "d" } },
-      next,
-      sharedAnswer(""),
-    ],
-  );
-  const llm = fakeLlm([
-    { names: ["Lincoln"], parents: [], no_more: false },
-    { names: [], parents: [], no_more: true },
-    { names: [], parents: [], no_more: true },
-  ]);
-  const out = await runElicit(pb, llm, io);
-  const reopened = io.formPayloads.find((p, i) => i > 0 && p.fields.some((f) => f.value === "first pass"));
-  assert.ok(reopened, "the reopened card carried the previous values");
-  const updIdx = out.exchange.findIndex((e) => e.speaker === "interviewer" && e.text.includes("(updated)"));
-  assert.ok(updIdx > 0, "the update is announced on the interviewer side");
-  assert.equal(out.exchange[updIdx + 1]?.speaker, "user");
-  assert.ok(out.exchange[updIdx + 1].text.includes("his speeches"), "the user entry holds only their words");
-});
 
 // ── replay collapse: cards come back as cards ─────────────────────────────
 
@@ -300,4 +284,108 @@ test("resume on an already-asked 'who else' waits instead of asking twice", asyn
   const out = await runElicit(pb, llm, io, { exchange, stageIndex: 0 });
   assert.equal(out.exchange.filter((e) => e.text === prompt).length, 1, "the question is not repeated");
   assert.equal(out.skipped, false);
+});
+
+// ── favorite_media: same pattern, its own copy and min ────────────────────
+
+const mediaPb = PLAYBOOKS.favorite_media;
+const fillMedia = (attractions: string): FormResult => ({ action: "submit", fields: { attractions } });
+
+test("media: two favorites and 'that's all' close without a nudge (min=2)", async () => {
+  const io = fakeIo(
+    ["Star Trek mostly.", "The exploration bits.", "And Nat Geo. That's all really.", "The photo essays."],
+    [fillMedia("New worlds every week"), fillMedia("Real places, real photos")],
+  );
+  const llm = fakeLlm([
+    { names: ["Star Trek"], parents: [], no_more: false },
+    { names: ["Nat Geo"], parents: [], no_more: true },
+  ]);
+  const out = await runElicit(mediaPb, llm, io);
+  assert.equal(out.skipped, false);
+  const text = out.exchange.map((e) => e.text).join("\n");
+  assert.ok(!/enough|works best/.test(text), "no nudge at min");
+  assert.equal(out.exchange.filter((e) => /^\[/.test(e.text)).length, 2, "two cards");
+  assert.ok(text.includes("[Favorite 1/3] Star Trek"), "media entity label on the marker");
+  // No shared question declared — the step ends after the last card.
+  assert.ok(!io.formPayloads.some((p) => p.fields.some((f) => f.id === "shared_by_all")));
+});
+
+test("media: stopping at one gets the playbook's own nudge, then closes", async () => {
+  const io = fakeIo(
+    ["Only Star Trek.", "the crew figuring things out", "really nothing else"],
+    [fillMedia("New worlds")],
+  );
+  const llm = fakeLlm([
+    { names: ["Star Trek"], parents: [], no_more: true },
+    { names: [], parents: [], no_more: true },
+  ]);
+  const out = await runElicit(mediaPb, llm, io);
+  assert.ok(out.exchange.some((e) => e.text.includes("Two favorites are enough")),
+    "the yaml's fewer_prompt speaks, not the engine fallback");
+  assert.equal(out.skipped, false);
+});
+
+test("media: the extraction call carries the playbook's subject hint", async () => {
+  let system = "";
+  const llm = {
+    describe: () => "fake",
+    complete: async (opts: { system: string; jsonSchema?: { properties?: Record<string, unknown> } }) => {
+      if (opts.jsonSchema && "names" in (opts.jsonSchema.properties ?? {})) {
+        system = opts.system;
+        return JSON.stringify({ names: ["Star Trek"], parents: [], no_more: false });
+      }
+      return "Warm words.";
+    },
+  } as unknown as LlmAdapter;
+  const out = await runElicit(mediaPb, llm, fakeIo(["Star Trek.", "the crew", "/skip"], [fillMedia("worlds")]));
+  assert.ok(system.includes("regular favorites the user keeps returning to"), "hint in the extraction system");
+  assert.ok(!out.aborted);
+});
+
+test("media: the enrich question and its answer land adjacent in the record", async () => {
+  const io = fakeIo(
+    ["Star Trek mostly.", "The exploration bits.", "And Nat Geo, that's all.", "The photo essays."],
+    [fillMedia("New worlds every week"), fillMedia("Real places")],
+  );
+  const llm = fakeLlm([
+    { names: ["Star Trek"], parents: [], no_more: false },
+    { names: ["Nat Geo"], parents: [], no_more: true },
+  ]);
+  const out = await runElicit(mediaPb, llm, io);
+  const qi = out.exchange.findIndex((e) => e.text === "Which part of it do you go to first?");
+  assert.ok(qi > 0, "the enrich question is in the record");
+  assert.equal(out.exchange[qi + 1]?.speaker, "user");
+  assert.equal(out.exchange[qi + 1]?.text, "The exploration bits.");
+  assert.ok(io.said.includes("Which part of it do you go to first?"), "the question was actually asked");
+});
+
+test("media: /skip at the enrich question skips the question, not the step", async () => {
+  const io = fakeIo(
+    ["Star Trek.", "/skip", "nothing else", "truly nothing"],
+    [fillMedia("worlds")],
+  );
+  const llm = fakeLlm([
+    { names: ["Star Trek"], parents: [], no_more: false },
+    { names: [], parents: [], no_more: true },
+    { names: [], parents: [], no_more: true },
+  ]);
+  const out = await runElicit(mediaPb, llm, io);
+  assert.ok(!out.exchange.some((e) => e.text === "Which part of it do you go to first?"),
+    "a declined question stays out of the record");
+  assert.equal(out.skipped, false, "the step itself completed");
+});
+
+test("role_models keeps the plain mirror — no enrich question, no extra ask", async () => {
+  const io = fakeIo(
+    ["Lincoln.", "no one else", "really no one"],
+    [fill("a", "b", "c"), sharedAnswer("")],
+  );
+  const llm = fakeLlm([
+    { names: ["Lincoln"], parents: [], no_more: false },
+    { names: [], parents: [], no_more: true },
+    { names: [], parents: [], no_more: true },
+  ]);
+  const out = await runElicit(pb, llm, io);
+  assert.ok(!out.exchange.some((e) => e.text.includes("go to first")), "no enrich for a spec without one");
+  assert.equal(out.aborted, false);
 });
