@@ -1,5 +1,5 @@
 import type {
-  Artifact, ChatTurn, ExchangeEntry, InduceStep, Playbook, Stage,
+  Artifact, ChatTurn, ExchangeEntry, FormFieldSpec, FormSpec, InduceStep, Playbook, Stage,
 } from "./types.ts";
 import type { LlmAdapter } from "./llm.ts";
 import { borrowedAcrossEntities, gatherMarked, verbatimViolations } from "./verbatim.ts";
@@ -40,6 +40,28 @@ export interface SessionIO {
   review?(payload: ReviewPayload): Promise<ReviewAction>;
   /** A deterministic anchor-question message (baked, not model-generated). Falls back to say(). */
   sayAnchor?(text: string): void;
+  /** Atomic capture card. Absent on surfaces without cards — the engine then
+   * keeps the classic interview regardless of flags. */
+  form?(payload: FormPayload): Promise<FormResult>;
+}
+
+/** A card put in front of the user: labeled inputs, chip actions, or both.
+ * Everything here is already translated — the surface renders, never decides. */
+export interface FormPayload {
+  /** Card heading (the entity's name, or the closing question). */
+  title: string;
+  /** Small eyebrow line, e.g. "Model 2/3". */
+  heading?: string;
+  fields: { id: string; label: string; value?: string }[];
+  /** Chip actions rendered under the card. A payload with no fields is a
+   * pure choice. "submit" is implicit whenever fields exist. */
+  actions?: { id: string; label: string }[];
+}
+
+export interface FormResult {
+  /** "submit" or a chip id. */
+  action: string;
+  fields?: Record<string, string>;
 }
 
 export interface SessionLang {
@@ -366,6 +388,12 @@ export async function runElicit(
   lang?: SessionLang,
   upstream?: Record<string, unknown>,
 ): Promise<ElicitResult> {
+  // Atomic capture: with the flag on, a card-capable surface, and a playbook
+  // that declares a form, the whole elicit runs mechanically — the user's
+  // words land in fields, doneness is arithmetic, and no judge is consulted.
+  if (cfg("CC_FORM_CAPTURE") === "1" && pb.elicit?.form && io.form) {
+    return runFormElicit(pb, llm, io, resume, lang);
+  }
   const exchange: ExchangeEntry[] = resume ? [...resume.exchange] : [];
   // Graceful-skip bookkeeping: a session where no stage ever completed and
   // the checker never saw a satisfied item holds no material — it closes as
@@ -524,6 +552,314 @@ export async function runElicit(
   }
 
   return { exchange, userWords: userWords(exchange), aborted: false, skipped: !anyDone && !materialSeen };
+}
+
+/** Localized playbook copy: the translation when the session has one, the base
+ * string otherwise. */
+function loc(base: string, i18n: Record<string, string> | undefined, lang?: SessionLang): string {
+  return ((lang ? i18n?.[lang.code] : undefined) ?? base).trim();
+}
+
+const FORM_COPY = {
+  probe: {
+    en: "They don't need to be famous — a relative, a neighbor, a teacher, or a character from a book, a cartoon, or a show all count. Who comes to mind?",
+    ru: "Это не обязательно кто-то известный — родственник, сосед, учитель или герой книги, мультфильма, сериала. Кто приходит на ум?",
+  },
+  parent: {
+    en: (name: string) => `${name} clearly matters — I'll keep them close, as a guide. And besides your parents, who did you admire back then?`,
+    ru: (name: string) => `${name} явно много значит — запишу как наставника, это отдельная роль. А кроме родителей — кем ты восхищался в те годы?`,
+  },
+  updated: { en: "(updated)", ru: "(дополнено)" },
+  addMore: { en: "Add more", ru: "Дополнить" },
+  next: { en: "Next", ru: "Дальше" },
+  fewer: {
+    en: "The method works best with three — anyone else at all? A character from a book or a cartoon counts too. If not, we'll go on with what we have.",
+    ru: "Метод лучше всего работает с тремя — есть ещё кто-нибудь? Герой книги или мультфильма тоже считается. Если нет — пойдём дальше с тем, что есть.",
+  },
+} as const;
+
+const pick = <T,>(m: { en: T; ru: T }, lang?: SessionLang): T =>
+  (lang?.code === "ru" ? m.ru : m.en);
+
+/** The synthesized interviewer entry that issues one capture card. The bracket
+ * marker is the resume anchor: `[<entity_label> n/count] <name> — <labels>`. */
+function formIssueEntry(spec: FormSpec, n: number, name: string, lang?: SessionLang): string {
+  const label = loc(spec.entity_label, spec.entity_label_i18n, lang);
+  const labels = spec.fields.map((f) => loc(f.label, f.label_i18n, lang));
+  return `[${label} ${n}/${spec.count}] ${name} — ${labels.join(" · ")}`;
+}
+
+const FORM_MARKER = /^\[[^\]]+ (\d+)\/(\d+)\] (.+?) — /;
+
+/** A submitted card folds into the transcript as question/answer pairs — the
+ * interviewer entry carries the entity and the label, the user entry carries
+ * the field value untouched. Extraction reads it like any interview, and the
+ * verbatim pool holds nothing but the user's own words. */
+function formPairs(
+  spec: FormSpec, name: string, fields: Record<string, string>, lang?: SessionLang, only?: Set<string>,
+): { q: string; a: string }[] {
+  const pairs: { q: string; a: string }[] = [];
+  for (const f of spec.fields) {
+    if (only && !only.has(f.id)) continue;
+    const v = (fields[f.id] ?? "").trim();
+    if (v) pairs.push({ q: `${name} — ${loc(f.label, f.label_i18n, lang)}`, a: v });
+  }
+  return pairs;
+}
+
+/** Atomic capture for a form-declaring playbook: one free "who?" mention in
+ * chat (the anchor stays the anchor), a name pulled by a tiny extraction call,
+ * a card per entity, one warm mirror line after each submit, chips instead of
+ * judgment for what happens next. Doneness is counting. */
+async function runFormElicit(
+  pb: Playbook,
+  llm: LlmAdapter,
+  io: SessionIO,
+  resume?: ResumeState,
+  lang?: SessionLang,
+): Promise<ElicitResult> {
+  const spec = pb.elicit!.form!;
+  const anchor = pb.elicit!.stages[0];
+  const exchange: ExchangeEntry[] = resume ? [...resume.exchange] : [];
+  const record = (speaker: "interviewer" | "user", text: string): void => {
+    exchange.push({ speaker, text });
+    if (exchange.some((e) => e.speaker === "user")) io.onTurn?.(exchange, 0);
+  };
+
+  // ----- resume: re-derive progress from the transcript itself — the marker
+  // entries make the form state a pure function of what was already said. An
+  // entity is complete when any user entry follows its marker before the next
+  // marker (a submitted card always records its pairs atomically).
+  const done: string[] = [];
+  let pendingForm: string | null = null;
+  let pendingMention: string | null = null;
+  const markers: { i: number; name: string }[] = [];
+  for (let i = 0; i < exchange.length; i++) {
+    const e = exchange[i];
+    if (e.speaker !== "interviewer") continue;
+    const m = FORM_MARKER.exec(e.text);
+    if (m) markers.push({ i, name: m[3] });
+  }
+  for (let k = 0; k < markers.length; k++) {
+    const from = markers[k].i + 1;
+    const to = k + 1 < markers.length ? markers[k + 1].i : exchange.length;
+    const answered = exchange.slice(from, to).some((e) => e.speaker === "user");
+    if (answered) done.push(markers[k].name);
+    else if (k === markers.length - 1) pendingForm = markers[k].name;
+  }
+  if (!pendingForm && exchange.length > 0 && exchange[exchange.length - 1].speaker === "user"
+    && !FORM_MARKER.exec(exchange[exchange.length - 2]?.text ?? "")) {
+    // Died between a mention and its card: run the extraction again.
+    pendingMention = exchange[exchange.length - 1].text;
+  }
+
+  if (exchange.length === 0) {
+    const opener = [
+      GREETINGS[lang?.code ?? "en"] ?? GREETINGS.en,
+      stagePreamble(anchor, lang),
+      stageOpening(anchor, lang),
+    ].filter(Boolean).join("\n\n");
+    exchange.push({ speaker: "interviewer", text: opener });
+    (io.sayAnchor ?? io.say)(opener);
+  }
+
+  const finish = (): ElicitResult =>
+    ({ exchange, userWords: userWords(exchange), aborted: false, skipped: done.length === 0 });
+
+  // One entity through its card, mirror line, and add-or-next chips.
+  const captureEntity = async (name: string, alreadyIssued = false): Promise<"ok" | "quit"> => {
+    const n = done.length + 1;
+    if (!alreadyIssued) {
+      record("interviewer", formIssueEntry(spec, n, name, lang));
+    }
+    const filled = await io.form!({
+      title: name,
+      heading: `${loc(spec.entity_label, spec.entity_label_i18n, lang)} ${n}/${spec.count}`,
+      fields: spec.fields.map((f) => ({ id: f.id, label: loc(f.label, f.label_i18n, lang) })),
+    });
+    const values = filled.fields ?? {};
+    for (const p of formPairs(spec, name, values, lang)) {
+      exchange.push({ speaker: "interviewer", text: p.q });
+      exchange.push({ speaker: "user", text: p.a });
+    }
+    io.onTurn?.(exchange, 0);
+    done.push(name);
+    // The only prose call left: one warm mirror of the user's own written
+    // words. It may fail or come back empty — the flow never stalls on it.
+    const mirror = async (body: string) => {
+      try {
+        const comment = (await llm.complete({
+          tier: "small",
+          system: formVoiceSystem(pb, name, lang),
+          messages: [{ role: "user", content: body }],
+        })).trim();
+        if (comment) { record("interviewer", comment); io.say(comment); }
+      } catch { /* the card speaks for itself */ }
+    };
+    await mirror(formPairs(spec, name, values, lang).map((p) => `${p.q}\n${p.a}`).join("\n\n"));
+    for (;;) {
+      const chip = await io.form!({
+        title: name,
+        fields: [],
+        actions: [
+          { id: "add", label: pick(FORM_COPY.addMore, lang) },
+          { id: "next", label: pick(FORM_COPY.next, lang) },
+        ],
+      });
+      if (chip.action !== "add") return "ok";
+      const again = await io.form!({
+        title: name,
+        heading: `${loc(spec.entity_label, spec.entity_label_i18n, lang)} ${n}/${spec.count}`,
+        fields: spec.fields.map((f) => ({ id: f.id, label: loc(f.label, f.label_i18n, lang), value: values[f.id] ?? "" })),
+      });
+      // Only what actually changed re-enters the record, as fresh pairs.
+      const changed = new Set<string>();
+      for (const [k, v] of Object.entries(again.fields ?? {})) {
+        if ((v ?? "").trim() && v !== values[k]) changed.add(k);
+        values[k] = v;
+      }
+      for (const p of formPairs(spec, name, values, lang, changed)) {
+        exchange.push({ speaker: "interviewer", text: `${pick(FORM_COPY.updated, lang)} ${p.q}` });
+        exchange.push({ speaker: "user", text: p.a });
+      }
+      if (changed.size > 0) io.onTurn?.(exchange, 0);
+    }
+  };
+
+  if (pendingForm) {
+    const r = await captureEntity(pendingForm, true);
+    if (r === "quit") return { exchange, userWords: userWords(exchange), aborted: true };
+  }
+
+  let emptyStreak = 0;
+  let nudged = false;
+  while (done.length < spec.count) {
+    let mention = pendingMention;
+    pendingMention = null;
+    if (mention === null) {
+      if (done.length > 0) {
+        const prompt = loc(spec.more_prompt, spec.more_prompt_i18n, lang);
+        // The floor may already hold this question — a resumed conversation
+        // ends on it, and the nudge asks it in its own words. Never twice.
+        const last = exchange[exchange.length - 1]?.text;
+        if (last !== prompt && last !== pick(FORM_COPY.fewer, lang)) {
+          record("interviewer", prompt);
+          io.say(prompt);
+        }
+      }
+      const answer = await io.ask("you");
+      const t = answer.trim();
+      if (t === "/quit") return { exchange, userWords: userWords(exchange), aborted: true };
+      if (t === "/simulateAuthorize") {
+        io.note("(simulated authorize — closing the node with an empty object)");
+        return { exchange, userWords: userWords(exchange), aborted: false, simulated: true };
+      }
+      if (t === "/skip") {
+        if (done.length === 0 && !userWords(exchange).trim()) {
+          io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
+          return { exchange, userWords: "", aborted: false, skipped: true };
+        }
+        io.note(lang?.code === "ru" ? "(идём дальше)" : "(moving on)");
+        break;
+      }
+      record("user", answer);
+      mention = answer;
+    }
+
+    let pulled: { names: string[]; parents: string[]; no_more: boolean };
+    try {
+      pulled = extractJson(await llm.complete({
+        tier: "small",
+        system: NAME_PULL_SYSTEM,
+        temperature: 0,
+        messages: [{ role: "user", content: mention }],
+        jsonSchema: {
+          type: "object",
+          required: ["names", "parents", "no_more"],
+          properties: {
+            names: { type: "array", items: { type: "string" } },
+            parents: { type: "array", items: { type: "string" } },
+            no_more: { type: "boolean" },
+          },
+        },
+      })) as { names: string[]; parents: string[]; no_more: boolean };
+    } catch {
+      pulled = { names: [], parents: [], no_more: false };
+    }
+
+    for (const parent of (pulled.parents ?? []).slice(0, 2)) {
+      const line = pick(FORM_COPY.parent, lang)(parent);
+      record("interviewer", line);
+      io.say(line);
+    }
+    const fresh = (pulled.names ?? []).filter((n) => n.trim() && !done.includes(n));
+    if (fresh.length === 0 && (pulled.parents ?? []).length === 0) {
+      if (pulled.no_more && done.length > 0) {
+        // One gentle nudge toward the full three; a second "no one" is final.
+        if (!nudged && done.length < spec.count) {
+          nudged = true;
+          const line = pick(FORM_COPY.fewer, lang);
+          record("interviewer", line);
+          io.say(line);
+          continue;
+        }
+        break;
+      }
+      if (pulled.no_more) emptyStreak = 2; // said "no one" with nothing shared
+      if (++emptyStreak >= 3) {
+        io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
+        return { exchange, userWords: userWords(exchange), aborted: false, skipped: true };
+      }
+      const probe = pick(FORM_COPY.probe, lang);
+      record("interviewer", probe);
+      io.say(probe);
+      continue;
+    }
+    emptyStreak = 0;
+    for (const name of fresh.slice(0, spec.count - done.length)) {
+      const r = await captureEntity(name);
+      if (r === "quit") return { exchange, userWords: userWords(exchange), aborted: true };
+    }
+    // "Just Lincoln, that's it" — a name and a closing in the same breath;
+    // the same single nudge applies before accepting fewer than the count.
+    if (pulled.no_more && done.length > 0) {
+      if (!nudged && done.length < spec.count) {
+        nudged = true;
+        const line = pick(FORM_COPY.fewer, lang);
+        record("interviewer", line);
+        io.say(line);
+        continue;
+      }
+      break;
+    }
+  }
+
+  if (done.length > 0 && spec.shared) {
+    const label = loc(spec.shared.label, spec.shared.label_i18n, lang);
+    record("interviewer", label);
+    const res = await io.form!({ title: "", fields: [{ id: spec.shared.id, label }] });
+    const v = (res.fields?.[spec.shared.id] ?? "").trim();
+    if (v) record("user", v);
+  }
+  return finish();
+}
+
+const NAME_PULL_SYSTEM =
+  "You extract names from ONE message in a counseling conversation about childhood role models. Return JSON only. " +
+  "names: figures the user presents as someone they admired — real people, relatives, teachers, fictional or cartoon characters, animal characters all count — in the order mentioned, each in the user's own wording. " +
+  "parents: any figure the user identifies as their own parent (mom, my father, ...). A parent never appears in names. " +
+  "no_more: true ONLY when the user says they cannot think of anyone else or that they have named everyone. " +
+  "Never invent a name. Use empty arrays when there is none.";
+
+/** The persona keeps its voice for the one prose moment left per card. */
+function formVoiceSystem(pb: Playbook, name: string, lang?: SessionLang): string {
+  const parts = [
+    pb.elicit!.persona.trim(),
+    `Guardrails:\n${pb.elicit!.guardrails.map((g) => `- ${g}`).join("\n")}`,
+    `The user just filled a short written card about ${name} — their exact words are below. Reply with ONE warm, short reflection (one or two sentences) that mirrors their own words back. No analysis, no traits they did not write, no questions — the app itself handles what happens next.`,
+  ];
+  if (lang?.instruction) parts.push(lang.instruction);
+  return parts.join("\n\n");
 }
 
 function userWords(exchange: ExchangeEntry[]): string {

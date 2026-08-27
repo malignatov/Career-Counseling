@@ -1438,7 +1438,31 @@ window.BraidM = (() => {
           if (!M.open || M.gen !== my) return;
           M.record = saved.exchange ?? [];
           if (!M.reviewing) {
-            for (const e2 of M.record) {
+            // Captured cards replay as cards — a transcript written by the
+            // desktop form path must read cleanly here too.
+            const replay = ctx.collapseCaptures?.(M.record) ?? M.record;
+            for (const e2 of replay) {
+              if (e2.card) {
+                // Same authorized presentation as everywhere: the shared
+                // renderer draws the person card from the captured fields.
+                const box = document.querySelector(".bm-msgs");
+                if (box) {
+                  const [admire, same, different] = e2.card.fields.map((f) => f.value);
+                  const entity = {
+                    name: e2.card.title,
+                    named_order: e2.card.n ?? 1,
+                    descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
+                    similarities: same ? [same] : [],
+                    differences: different ? [different] : [],
+                  };
+                  const cd = document.createElement("div");
+                  cd.className = "bm-capture";
+                  cd.innerHTML = ctx.renderFields({ models: [entity] },
+                    e2.card.fields.map((f) => f.value).filter(Boolean), [], { playbook: "role_models" });
+                  box.appendChild(cd);
+                }
+                continue;
+              }
               const d = msgEl(e2.speaker === "user" ? "user" : "say", e2.text);
               if (d) d.style.animation = "none";
             }

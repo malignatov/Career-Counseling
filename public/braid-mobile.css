@@ -244,6 +244,13 @@
 .bm-root[data-sess]:not([data-merge]) .bm-chat { opacity: 1; pointer-events: auto; }
 
 .bm-say { align-self: flex-start; max-width: 82%; font: 500 15.5px/1.6 Lora, serif; color: var(--bm-say); animation: mfloatIn .5s both; text-wrap: pretty; white-space: pre-line; }
+/* Replayed capture card — the filled form, frozen. */
+.bm-card { align-self: stretch; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 18px; padding: 12px 14px; opacity: .8; }
+.bm-card-eyebrow { font: 600 10px/1.4 Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; opacity: .6; }
+.bm-card-title { font: 600 15px/1.35 Manrope, sans-serif; margin: 2px 0 6px; }
+.bm-card-field { margin: 8px 0; }
+.bm-card-field span { display: block; font: 400 12px/1.4 Manrope, sans-serif; opacity: .7; margin-bottom: 3px; }
+.bm-card-field div { font: 400 14px/1.5 Manrope, sans-serif; white-space: pre-wrap; }
 .bm-user { align-self: flex-end; text-align: right; max-width: 82%; font: 400 14.5px/1.55 Karla, Manrope, sans-serif; color: var(--bm-user); animation: mfloatIn .5s both; text-wrap: pretty; white-space: pre-line; }
 .bm-note { align-self: center; text-align: center; font: 600 9.5px Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--bm-note); animation: mfloatIn .5s both; }
 .bm-error { align-self: center; text-align: center; font: 500 12px Karla, Manrope, sans-serif; color: var(--bm-err); animation: mfloatIn .5s both; max-width: 82%; }
@@ -388,3 +395,6 @@
   pointer-events: none; white-space: nowrap;
 }
 .bm-toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+/* Replayed capture — the shared dr-* readout inside the chat column. */
+.bm-capture { align-self: stretch; margin: 8px 0; }

@@ -1,5 +1,5 @@
 import { STR, PHASES, NODES, prose as proseFmt } from "/i18n.js";
-import { HIDDEN_KEYS, makeRenderer } from "/draft-view.js";
+import { HIDDEN_KEYS, collapseFormCaptures, makeRenderer } from "/draft-view.js";
 import { makeVoiceBuffer } from "/voice-buffer.js";
 
 const $ = (id) => document.getElementById(id);
@@ -119,7 +119,7 @@ function braidCtx() {
     journey, t, lang, theme, mode, profile, profiles, profileName,
     nodeTitle, nodeDesc, phaseLabel, esc, api, connect, wsSend,
     currentNodeId, isSettled, markVerbatim, prose, localizeNote, exportPdf,
-    renderFields, compiledHtml,
+    renderFields, compiledHtml, collapseCaptures: collapseFormCaptures,
     wsLive: () => Boolean(ws),
     /** One-shot UI milestones (α seen, Ω played) — persisted per profile. */
     setFlag(name) {
@@ -593,8 +593,11 @@ function connect(id, { resuming = false, review = false, surface } = {}) {
   const langParam = lang === "en" ? "" : `&lang=${lang}`;
   const resumeParam = resuming ? "&resume=1" : "";
   const modeParam = review ? "&mode=review" : "";
+  // Capability handshake: only a surface that renders capture cards invites
+  // them — everyone else keeps the classic interview, whatever the flags say.
+  const cardsParam = wsSurface.form ? "&cards=1" : "";
   const profileParam = profile === "default" ? "" : `&profile=${encodeURIComponent(profile)}`;
-  ws = new WebSocket(`ws://${location.host}/ws?playbook=${id}${langParam}${resumeParam}${modeParam}${profileParam}`);
+  ws = new WebSocket(`ws://${location.host}/ws?playbook=${id}${langParam}${resumeParam}${modeParam}${profileParam}${cardsParam}`);
 
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
@@ -603,6 +606,7 @@ function connect(id, { resuming = false, review = false, surface } = {}) {
     else if (msg.type === "error") wsSurface.error(msg.text);
     else if (msg.type === "ask") wsSurface.ask(msg.text);
     else if (msg.type === "review") wsSurface.review(msg.payload);
+    else if (msg.type === "form") wsSurface.form?.(msg.payload);
     else if (msg.type === "done") wsSurface.done(msg.text);
   };
 

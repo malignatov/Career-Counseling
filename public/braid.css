@@ -573,6 +573,47 @@
 .br7-retry { display: flex; align-items: center; gap: 12px; }
 .br7-retry .br7-act { font: 600 12px Karla, Manrope, sans-serif; }
 
+/* Atomic capture card: outline-only like every card on the stage, fixed
+ * radius, the composer's field styling per input. */
+.br7-card {
+  margin: 10px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--t4btnBd);
+  border-radius: 18px;
+  background: none;
+  max-width: 520px;
+  color: var(--t4ink);
+}
+.br7-card.is-sent { opacity: .55; }
+.br7-card-eyebrow {
+  font: 600 10px/1.4 Karla, Manrope, sans-serif;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  opacity: .6;
+}
+.br7-card-title { font: 600 15px/1.35 Manrope, sans-serif; margin: 2px 0 8px; }
+.br7-card-field { display: block; margin: 10px 0; }
+.br7-card-field span { display: block; font: 400 12.5px/1.45 Manrope, sans-serif; opacity: .85; margin-bottom: 5px; }
+.br7-card-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--t4btnBd);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--t4ink);
+  font: 400 13.5px/1.5 Karla, Manrope, sans-serif;
+  caret-color: var(--acc);
+}
+.br7-card-field textarea:focus { outline: none; border-color: color-mix(in srgb, var(--acc) 55%, transparent); }
+.br7-card-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.br7-card-actions .br7-act { font: 600 12px Karla, Manrope, sans-serif; }
+/* Replayed capture: the filled card, frozen — values as quiet text. */
+.br7-card-value { font: 400 13.5px/1.5 Karla, Manrope, sans-serif; white-space: pre-wrap; }
+.br7-card.is-sent .br7-card-value { opacity: .95; }
+
 .br7-authlang { font: 400 10.5px/1.5 Karla, Manrope, sans-serif; color: var(--t4cnt2); margin-top: 8px; }
 
 /* Review-in-place: a woven bead reads its authored story back — the serif
@@ -731,3 +772,7 @@
   font: 700 15px Karla, Manrope, sans-serif; cursor: pointer;
   transition: opacity .3s ease;
 }
+
+/* Replayed capture wearing the authorized readout — just breathing room;
+   the dr-* cards bring their own visual language. */
+.br7-capture { margin: 10px 0; max-width: 560px; }

@@ -1680,6 +1680,26 @@
     document.fonts?.ready?.then(() => { box.scrollTop = box.scrollHeight; }).catch(() => {});
   }
 
+  /* A replayed capture wears the AUTHORIZED presentation: the same person
+   * card the review shows — eyebrow, chips, the Like you / Unlike you duo —
+   * built by the shared renderer from the captured fields. The values are
+   * verbatim by construction, so they mark as the client's exact words. */
+  function captureCardEl(c, ctx) {
+    const d = document.createElement("div");
+    d.className = "br7-capture";
+    const [admire, same, different] = c.fields.map((f) => f.value);
+    const entity = {
+      name: c.title,
+      named_order: c.n ?? 1,
+      descriptors: admire ? [{ text: admire, spoken_order: 1 }] : [],
+      similarities: same ? [same] : [],
+      differences: different ? [different] : [],
+    };
+    const quotes = c.fields.map((f) => f.value).filter(Boolean);
+    d.innerHTML = ctx.renderFields({ models: [entity] }, quotes, [], { playbook: "role_models" });
+    return d;
+  }
+
   function inlineMsg(kind, text, html) {
     const box = q7(".br7-msgs");
     if (!box) return null;
@@ -2377,6 +2397,63 @@
       if (outcome === "authorized") inlineSeal();
       else inlineMsg("note", L.ctx.t("session_saved", outcome));
     },
+    /* Atomic capture card: labeled inputs and chip actions instead of a judged
+     * conversation turn. The card replaces the composer while it is live; the
+     * user's words go to the engine verbatim and come back as the transcript. */
+    form(payload) {
+      clearThink();
+      inlineCompose(false);
+      const box = q7(".br7-msgs");
+      if (!box) return;
+      const t = L.ctx.t;
+      const esc = L.ctx.esc;
+      const d = document.createElement("div");
+      d.className = "br7-card";
+      let inner = "";
+      if (payload.heading) inner += `<div class="br7-card-eyebrow">${esc(payload.heading)}</div>`;
+      if (payload.title) inner += `<div class="br7-card-title">${esc(payload.title)}</div>`;
+      for (const f of payload.fields ?? []) {
+        inner += `<label class="br7-card-field"><span>${esc(f.label)}</span>`
+          + `<textarea data-fid="${esc(f.id)}" rows="2">${esc(f.value ?? "")}</textarea></label>`;
+      }
+      const chips = (payload.actions ?? [])
+        .map((a) => `<button type="button" class="br7-act" data-chip="${esc(a.id)}">${esc(a.label)}</button>`)
+        .join("");
+      const submit = (payload.fields ?? []).length
+        ? `<button type="button" class="br7-act accent" data-card-submit>${esc(t("form_done"))}</button>`
+        : "";
+      inner += `<div class="br7-card-actions">${chips}${submit}</div>`;
+      d.innerHTML = inner;
+      const finish = (action, fields) => {
+        if (d.dataset.sent) return;
+        d.dataset.sent = "1";
+        d.querySelectorAll("textarea,button").forEach((el) => { el.disabled = true; });
+        d.classList.add("is-sent");
+        L.ctx.voice?.sent?.(); // a dictation turn in a field went with the card
+        L.ctx.wsSend({ type: "form_result", action, fields });
+      };
+      d.addEventListener("click", (e) => {
+        const chip = e.target.closest?.("[data-chip]");
+        if (chip) { finish(chip.dataset.chip, undefined); return; }
+        if (e.target.closest?.("[data-card-submit]")) {
+          const fields = {};
+          d.querySelectorAll("textarea[data-fid]").forEach((ta) => { fields[ta.dataset.fid] = ta.value.trim(); });
+          finish("submit", fields);
+        }
+      });
+      // Focusing a field points an ALREADY-RUNNING dictation at it — the mic
+      // starts only by its own button, never as a side effect of focus.
+      if (L.ctx.voice?.enabled?.()) {
+        d.addEventListener("focusin", (e) => {
+          const ta = e.target.closest?.("textarea[data-fid]");
+          if (ta && L.ctx.voice.active?.()) L.ctx.voice.start(ta);
+        });
+      }
+      box.appendChild(d);
+      pinBottom(box);
+      const first = d.querySelector("textarea");
+      if (first) setTimeout(() => { if (L.open) first.focus({ preventScroll: true }); }, 480);
+    },
     closed() {
       if (!L.open || L.closing) return;
       clearThink(); // a drop mid-LLM-turn must not leave the dots pulsing
@@ -2486,7 +2563,16 @@
         if (res.ok) {
           const saved = await res.json();
           if (!L.open || L.gen !== my) return;
-          for (const e of saved.exchange ?? []) {
+          // Captured cards replay as cards, not as their transcript plumbing.
+          const replay = ctx.collapseCaptures?.(saved.exchange ?? []) ?? saved.exchange ?? [];
+          for (const e of replay) {
+            if (e.card) {
+              const d = captureCardEl(e.card, ctx);
+              const box = q7(".br7-msgs");
+              if (box && d) { box.appendChild(d); pinBottom(box); }
+              pushKnot(false); // one submission, one knot — same as live
+              continue;
+            }
             const d = inlineMsg(e.speaker === "user" ? "user" : "say", e.text);
             if (d) d.style.animation = "none";
             if (e.speaker === "user") pushKnot(false);
@@ -3061,7 +3147,14 @@
         if (res.ok) {
           const saved = await res.json();
           if (!S.open || S.gen !== my) return;
-          for (const e of saved.exchange ?? []) {
+          const replay = ctx.collapseCaptures?.(saved.exchange ?? []) ?? saved.exchange ?? [];
+          for (const e of replay) {
+            if (e.card) {
+              const cd = captureCardEl(e.card, ctx);
+              const cbox = el(".t5-msgs");
+              if (cbox && cd) cbox.appendChild(cd);
+              continue;
+            }
             const d = msg(e.speaker === "user" ? "user" : "say", e.text);
             if (d) d.style.animation = "none";
           }

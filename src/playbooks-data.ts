@@ -1939,6 +1939,47 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "Parents named as models are recorded as guides, not models. Honor the parent, then ask for someone besides their parents. If the user expresses a collectivist orientation where family expectations weigh heavily, note parental influences with extra care rather than pushing past them.",
           "If a painful memory surfaces, acknowledge it with care, do not probe it here, and remind the user they can skip or pause at any time."
         ],
+        "form": {
+          "entity_label": "Model",
+          "entity_label_i18n": {
+            "ru": "Модель"
+          },
+          "count": 3,
+          "more_prompt": "Who else did you admire back then?",
+          "more_prompt_i18n": {
+            "ru": "А кем ещё ты восхищался в те годы?"
+          },
+          "fields": [
+            {
+              "id": "admire",
+              "label": "What did you admire about them — what were they like, through your eyes back then?",
+              "label_i18n": {
+                "ru": "Чем ты восхищался — какими они были тогда, твоими глазами?"
+              }
+            },
+            {
+              "id": "same",
+              "label": "How are you similar to them?",
+              "label_i18n": {
+                "ru": "В чём ты на них похож?"
+              }
+            },
+            {
+              "id": "different",
+              "label": "How are you different from them?",
+              "label_i18n": {
+                "ru": "А в чём вы разные?"
+              }
+            }
+          ],
+          "shared": {
+            "id": "shared_by_all",
+            "label": "Looking at all of them together — is there something they share?",
+            "label_i18n": {
+              "ru": "Если посмотреть на всех вместе — есть в них что-то общее?"
+            }
+          }
+        },
         "stages": [
           {
             "id": "collect",

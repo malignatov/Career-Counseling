@@ -39,6 +39,31 @@ export interface InduceStep {
   validation?: string[];
 }
 
+/** One input on an atomic capture card. Labels are playbook copy, translated
+ * like every other playbook string. */
+export interface FormFieldSpec {
+  id: string;
+  label: string;
+  label_i18n?: Record<string, string>;
+}
+
+/** Atomic capture: the stage's material arrives through per-entity cards
+ * instead of a judged conversation. The user's words go into the fields and
+ * the fields go into the transcript verbatim — doneness is arithmetic
+ * (count cards filled), never a model's verdict. */
+export interface FormSpec {
+  /** What one entity is called in the card header (e.g. "Model"). */
+  entity_label: string;
+  entity_label_i18n?: Record<string, string>;
+  count: number;
+  /** Asked in chat between entities ("Who else did you admire back then?"). */
+  more_prompt: string;
+  more_prompt_i18n?: Record<string, string>;
+  fields: FormFieldSpec[];
+  /** Optional single closing field about all entities together. */
+  shared?: FormFieldSpec;
+}
+
 export interface Playbook {
   id: string;
   version: string;
@@ -63,6 +88,10 @@ export interface Playbook {
     stages: Stage[];
     /** Inject authorized upstream artifacts into the interviewer's context (e.g. the closing ritual). */
     share_upstream?: boolean;
+    /** Atomic capture spec. Used only when the CC_FORM_CAPTURE flag is on and
+     * the session surface supports cards; the stages above remain the classic
+     * path and the source of truth for what the step collects. */
+    form?: FormSpec;
   };
   induce?: {
     steps: InduceStep[];

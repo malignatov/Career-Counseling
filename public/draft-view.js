@@ -319,3 +319,66 @@ export function makeRenderer(ctx) {
 
   return renderFields;
 }
+
+/**
+ * Atomic-capture replay: a transcript written by the form path carries a
+ * marker entry (`[Model 1/3] Name — labels…`) followed by question/answer
+ * pairs (`Name — label` / value), and possibly later "(updated) Name — label"
+ * pairs after an Add-more. On reopen those read as raw plumbing — this folds
+ * each capture back into a card descriptor `{ card: { heading, title,
+ * fields: [{label, value}] } }` and leaves every real conversation entry
+ * (mentions, mirror lines, guide notes, probes) untouched. Pure function —
+ * every surface renders the descriptors in its own idiom.
+ */
+const CAPTURE_MARKER = /^\[([^\]]+ \d+\/\d+)\] (.+?) — /;
+const UPDATED_PAIR = /^\([^)]*\)\s+(.+?) — (.+)$/s;
+
+export function collapseFormCaptures(entries) {
+  const out = [];
+  const byName = new Map();
+  let i = 0;
+  while (i < entries.length) {
+    const e = entries[i];
+    if (e.speaker === "interviewer") {
+      const m = CAPTURE_MARKER.exec(e.text);
+      if (m) {
+        const name = m[2];
+        const fields = [];
+        let j = i + 1;
+        for (;;) {
+          const q = entries[j];
+          const a = entries[j + 1];
+          if (!q || !a || q.speaker !== "interviewer" || a.speaker !== "user") break;
+          if (!q.text.startsWith(`${name} — `)) break;
+          fields.push({ label: q.text.slice(name.length + 3), value: a.text });
+          j += 2;
+        }
+        if (fields.length > 0) {
+          const nm = /(\d+)\/(\d+)/.exec(m[1]);
+          const card = { heading: m[1], title: name, fields, n: nm ? Number(nm[1]) : 1, count: nm ? Number(nm[2]) : 1 };
+          byName.set(name, card);
+          out.push({ card });
+          i = j;
+          continue;
+        }
+        // A marker with no submitted pairs (session died mid-card): the live
+        // reconnect will re-issue the card — nothing worth rendering here.
+        i++;
+        continue;
+      }
+      const u = UPDATED_PAIR.exec(e.text);
+      const a = entries[i + 1];
+      if (u && a?.speaker === "user" && byName.has(u[1])) {
+        const card = byName.get(u[1]);
+        const f = card.fields.find((x) => x.label === u[2]);
+        if (f) f.value = a.text;
+        else card.fields.push({ label: u[2], value: a.text });
+        i += 2;
+        continue;
+      }
+    }
+    out.push(e);
+    i++;
+  }
+  return out;
+}
