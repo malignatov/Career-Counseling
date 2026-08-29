@@ -815,6 +815,223 @@
 .br7-news-auth { color: var(--pig-text); }
 /* Filling states: single column while the story lands; the pending headline
    slot carries the story number quietly until the real one arrives. */
-.br7-news-clip.is-filling .br7-news-body { column-count: 1; }
 .br7-news-clip.is-filling .br7-news-auth { visibility: hidden; }
 .br7-news-hl.is-pending { font: 700 10.5px/1.4 Karla, Manrope, sans-serif; letter-spacing: .18em; text-transform: uppercase; color: var(--t4note); }
+
+/* Editor's pencil note (the verb nudge): italic serif on a hairline — a
+   margin remark, never an error state. */
+.br7-say.br7-news-note {
+  font: italic 500 13.5px/1.6 Lora, serif;
+  color: var(--t4sub);
+  border-top: 1px solid var(--hair);
+  padding-top: 10px;
+  margin-top: 4px;
+}
+
+/* Typeset headline suggestions — tap sets the composer, the client edits. */
+.br7-news-sugs { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; align-items: flex-start; }
+.br7-news-sug {
+  background: none; border: none; padding: 0; cursor: pointer; text-align: left;
+  font-family: "Playfair Display", Lora, serif; font-weight: 700;
+  font-size: 17px; line-height: 1.25; letter-spacing: -.008em;
+  color: var(--t4cnt);
+}
+.br7-news-sug:hover, .br7-news-sug:focus-visible { color: var(--t4ink); outline: none; }
+
+/* Going to print: everything ceremonial draws left→right, once. */
+.br7-news-clip.is-freezing .br7-news-oxford { transform-origin: left; animation: newsBar .8s ease-out both; }
+.br7-news-clip.is-freezing .br7-news-oxford::after { transform-origin: left; animation: newsBar .8s .2s ease-out both; }
+.br7-news-clip.is-freezing .br7-news-hl { animation: newsInk .7s ease-out both; }
+.br7-news-clip.is-freezing .br7-news-auth { animation: newsInk .6s .8s ease-out both; }
+@keyframes newsBar { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes newsInk { from { opacity: 0; } to { opacity: 1; } }
+
+/* Clipping stacks + the abstract (readout) form: phrases as single-column
+   body, no drop cap — an extract, not the full telling. */
+.br7-news-record { display: flex; flex-direction: column; gap: 14px; }
+.br7-news-clip.is-abstract .br7-news-body { column-count: 1; }
+
+/* ── sister artifacts (design states 17/18) ──────────────────────────
+   Museum wall labels for role models, library catalog cards for media —
+   same display cut and dateline grammar as the clippings. */
+.br7-gal, .br7-cat {
+  border: 1px solid var(--t4bd); border-radius: 18px; background: none;
+  padding: 20px 22px 16px; color: var(--t4ink);
+}
+.br7-gal-name { font-family: "Playfair Display", Lora, serif; font-weight: 700; font-size: 24px; line-height: 1.15; letter-spacing: -.01em; color: var(--t4ink); margin: 0; }
+.br7-gal-origin { font: italic 500 13px/1.5 Lora, serif; color: var(--t4sub); margin: 5px 0 0; }
+.br7-gal-rule { border-top: 1px solid var(--t4ink); margin: 12px 0 10px; }
+.br7-gal-adm { font: 400 13.5px/1.6 Lora, serif; color: var(--t4body); margin: 0; text-wrap: pretty; }
+.br7-gal-pair { margin: 11px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.br7-gal-kv { display: flex; gap: 10px; align-items: baseline; font: italic 400 13px/1.5 Lora, serif; color: var(--t4body); margin: 0; }
+.br7-gal-kv b { font: 700 9px/1.6 Karla, Manrope, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--t4note); font-style: normal; flex: none; min-width: 64px; }
+.br7-cat-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.br7-cat-title { font-family: "Playfair Display", Lora, serif; font-weight: 700; font-size: 20px; line-height: 1.2; letter-spacing: -.008em; color: var(--t4ink); margin: 0; }
+.br7-cat-kind { font: 700 9.5px/1.5 Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4note); white-space: nowrap; }
+.br7-cat-rule { border-top: 1px solid var(--t4ink); margin: 10px 0 0; }
+.br7-cat-note {
+  font: 400 13.5px/1.7 Lora, serif; color: var(--t4body); margin: 0; padding-top: 4px; text-wrap: pretty;
+  background-image: repeating-linear-gradient(to bottom, transparent, transparent calc(1.7em - 1px), var(--hair) calc(1.7em - 1px), var(--hair) 1.7em);
+  background-position: 0 4px;
+}
+.br7-gal .br7-news-foot, .br7-cat .br7-news-foot { margin-top: 12px; }
+
+/* The full telling folded under its abstract when long. */
+.br7-news-fold { margin-top: 8px; }
+.br7-news-fold summary { cursor: pointer; list-style: none; font: 700 9.5px/1.6 Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4note); }
+.br7-news-fold summary:hover { color: var(--t4ink); }
+.br7-news-fold[open] summary { margin-bottom: 6px; }
+
+/* Verbatim marks inside the docked cards: tooling survives, highlight never —
+   the client's words are the default ink, not an annotation. */
+.br7-news-clip mark, .br7-gal mark, .br7-cat mark { background: none; color: inherit; }
+
+/* ── the wall (design state 20) ─────────────────────────────────────
+   Waiting frame: dashed, three ghost rules, skip + the harvest line.
+   Filling frame: the ghost headline slot in the display cut, a thin
+   hairline instead of the oxford, no drop cap — print comes later. */
+.br7-news-wait { border-style: dashed; }
+.br7-news-eyebrow { font: 700 10px/1.4 Karla, Manrope, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--t4note); }
+.br7-news-ghostline { border-top: 1px solid var(--hair); margin: 16px 0 0; }
+.br7-news-waitfoot { display: flex; justify-content: space-between; align-items: baseline; margin-top: 16px; gap: 10px; }
+.br7-news-act { background: none; border: none; padding: 2px 0; font: 700 10px/1.4 Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4sub); cursor: pointer; }
+.br7-news-act:hover { color: var(--t4ink); text-decoration: underline dotted 1px; text-underline-offset: 3px; }
+.br7-news-act:focus-visible { outline: 1.5px solid var(--acc); outline-offset: 3px; border-radius: 4px; }
+.br7-news-harvest { font: italic 400 12px/1.5 Lora, serif; color: var(--t4note); }
+.br7-news-hl.is-ghost {
+  font-family: var(--hface); font-weight: 700; font-size: 25px; line-height: 1.15;
+  letter-spacing: -.01em; text-transform: none; color: var(--t4note); opacity: .55;
+  border-bottom: 1px dashed var(--hair2); padding-bottom: 8px;
+}
+.br7-news-clip.is-filling .br7-news-oxford { border-top: 1px solid var(--hair2); }
+.br7-news-clip.is-filling .br7-news-oxford::after { display: none; }
+
+/* ── the string wall (handoff 3, states 16/20): capture cards hang LEFT of
+   the node's thread, cascading with its drift — knot on the string, ~55px
+   dotted leader to the card's string-side edge, both strip-drawn from live
+   rects. The chat column stays untouched on the right; narrow viewports
+   fall back to it entirely (the layer is simply never mounted). ── */
+.br7-hangs {
+  position: absolute; left: 0; top: 0; bottom: 0; z-index: 55;
+  pointer-events: none; overflow: hidden;
+  opacity: 0; transition: opacity .8s ease .45s;
+}
+.br7-hangs.is-on { opacity: 1; }
+.br7-hangs.is-scroll { overflow-y: auto; scrollbar-width: none; pointer-events: auto; }
+.br7-hangs::-webkit-scrollbar { display: none; }
+.br7-hangrow { position: absolute; pointer-events: auto; }
+.br7-hangrow > .br7-news-clip, .br7-hangrow > .br7-capture { width: 100%; max-width: none; margin: 0; box-sizing: border-box; }
+/* Cards float over the receded field — they need their own paper. */
+.br7-hangrow .br7-news-clip, .br7-hangrow .br7-gal, .br7-hangrow .br7-cat { background: var(--t4bg); }
+/* The stage cut (mock: compact padding, 25px headline). */
+.br7-hangrow .br7-news-clip { padding: 18px 20px 16px; }
+.br7-hangrow .br7-news-hl { font-size: 25px; }
+.br7-hangrow .br7-news-record { margin-top: 0; }
+
+/* ── satellites (handoff 4): frameless capture beside the node. No card
+   perimeter — the words breathe with the sway on a paper halo; the dotted
+   leader, the dots, the earned orbit line and the absorption are all strip
+   paint. The block is pointer-inert (cursor-war rule). ── */
+.br7-satcap {
+  position: absolute; width: max-content; max-width: 300px; z-index: 56;
+  pointer-events: none; color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  /* the growing card eases left as details widen it (right-edge anchored) */
+  transition: left .8s ease;
+}
+.br7-satcap-in { animation: satBud .5s both; }
+.br7-sat-eyebrow { font: 700 10px Karla, Manrope, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--t4note); }
+.br7-sat-name { font: 600 20px/1.15 Lora, serif; color: var(--t4ink); margin-top: 8px; }
+.br7-sat-line { font: italic 500 13.5px/1.5 Lora, serif; color: var(--t4body); margin-top: 7px; animation: satBud .45s both; }
+.br7-sat-line b {
+  font: 700 9px/1.6 Karla, Manrope, sans-serif; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--t4note); font-style: normal; margin-right: 8px;
+}
+.br7-sat-foot { font: 700 9.5px Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--pig); margin-top: 14px; animation: satBud .5s both; }
+@keyframes satBud { from { opacity: 0; transform: translateY(6px) scale(.97); } to { opacity: 1; transform: none; } }
+/* Satellite sessions on a non-waking node: the DOM label glides up out of
+   the orbit's reach (slow — the thinking beat covers it) and comes home
+   when the flag drops. */
+/* The independent `translate` property composes with the label's inline
+   positioning transform — a stylesheet `transform` would lose to it. The
+   card lives BELOW the node now (nodeY+28, the retired dots' space), so a
+   gentle step up out of the orbit's reach is all the name needs. */
+.br-stage[data-sess] .br-label[data-cur] { transition: opacity .45s ease, translate 2.4s ease; }
+.br-stage[data-orbup] .br-label[data-cur] { translate: 0 -64px; }
+
+/* ── the review as expanded constellation (handoff 5): the draft leaves the
+   chat and becomes the field — cards across the freed width, the pattern
+   plaque beneath (the largest type on the field), the sign-off at the foot.
+   The rev canvas sits UNDER the strip so the sphere draws over the ring. ── */
+.br7-revcv { position: absolute; inset: 0; pointer-events: none; z-index: 20; }
+.br7-revcard, .br7-revplaque {
+  position: absolute; left: 0; top: 0; z-index: 56; pointer-events: none;
+  color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  transform-origin: 50% -16px; will-change: transform;
+  transition: width .8s ease, opacity .5s ease;
+}
+.br7-revplaque { transform-origin: 50% 38%; will-change: transform, opacity; }
+.br7-rev-eyebrow { font: 700 9.5px Karla, Manrope, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--t4note); }
+.br7-rev-name { font: 600 17px/1.15 Lora, serif; color: var(--t4ink); margin-top: 5px; }
+.br7-rev-line { font: italic 500 12px/1.45 Lora, serif; color: var(--t4body); margin-top: 5px; text-wrap: pretty; }
+.br7-rev-line b { font: 700 9px/1.6 Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4cnt2); font-style: normal; margin-right: 7px; }
+.br7-rev-primacy { font: italic 600 16.5px/1.45 Lora, serif; color: var(--t4ink); margin-top: 8px; text-wrap: pretty; }
+.br7-rev-echo { font: italic 500 13.5px/1.5 Lora, serif; color: var(--t4body); margin-top: 5px; }
+.br7-rev-echo b { font: 700 9px/1.6 Karla, Manrope, sans-serif; letter-spacing: .1em; text-transform: uppercase; color: var(--t4cnt2); font-style: normal; margin-left: 4px; }
+.br7-rev-shared { font: italic 600 14.5px/1.5 Lora, serif; color: var(--t4ink2); margin-top: 8px; }
+.br7-rev-guide { font: 400 10.5px/1.45 Karla, Manrope, sans-serif; color: var(--t4note); margin-top: 7px; }
+.br7-rev-verify { font: 400 10px/1.45 Karla, Manrope, sans-serif; color: var(--t4cnt2); margin-top: 6px; }
+/* verbatim keeps its honesty on the frameless field: the quiet underline */
+.br7-revcard mark, .br7-revplaque mark {
+  background: none; color: inherit;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--t4ink) 40%, transparent);
+}
+.br7-revfoot {
+  position: absolute; z-index: 57; text-align: center; opacity: 0;
+  color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  transition: opacity .6s ease, left .8s ease, top .8s ease;
+}
+.br7-rev-authlang { font: italic 500 14px/1.55 Lora, serif; color: var(--t4ink2); text-wrap: pretty; }
+.br7-rev-acts { display: flex; gap: 20px; justify-content: center; align-items: center; margin-top: 12px; }
+.br7-rev-ghost { background: none; border: none; padding: 4px 2px; font: 700 10px Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4note); cursor: pointer; }
+.br7-rev-ghost:hover { color: var(--t4cnt); }
+.br7-rev-sign { border: none; border-radius: 99px; padding: 10px 26px; background: var(--acc); color: var(--acc-ink); font: 600 13px Karla, Manrope, sans-serif; cursor: pointer; }
+/* the chat steps away while the field holds the review */
+.br-frame.br7-revout .br7-chat, .br-frame.br7-revout .br7-comp {
+  opacity: 0 !important; transform: translateX(56px);
+  pointer-events: none !important;
+  transition: opacity .7s ease, transform .7s ease !important;
+}
+/* non-waking sessions: the DOM sphere and label yield while cards are out */
+.br-stage[data-sess].br7-revfield .br-node[data-cur] { opacity: .15 !important; transition: opacity .9s ease; }
+.br-stage[data-sess].br7-revfield .br-label[data-cur] { opacity: 0 !important; }
+/* Rev cards for clippings and mottos: the display face carries the headline */
+.br7-revcard { --hface: "Playfair Display", Lora, serif; }
+.br7-rev-hl {
+  font-family: var(--hface); font-weight: 700; font-size: 21px; line-height: 1.15;
+  letter-spacing: -.01em; color: var(--t4ink); margin: 6px 0 0; text-wrap: balance;
+}
+.br7-rev-date { font: italic 500 12px/1.5 Lora, serif; color: var(--t4sub); margin-top: 4px; }
+.br7-rev-body { margin-top: 6px; }
+.br7-rev-body p { font: 400 12px/1.55 Lora, serif; color: var(--t4body); margin: 4px 0 0; text-wrap: pretty; }
+/* The wording picker (the goal): quiet tappable phrasings beneath the card;
+   a pick just replaces the object's property. Interactive by design. */
+.br7-revpicker {
+  position: absolute; left: 0; top: 0; z-index: 57; opacity: 0;
+  color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  transition: opacity .5s ease;
+}
+.br7-revpicker-alt {
+  display: block; width: 100%; text-align: left; background: none; border: none;
+  padding: 5px 0 4px; margin-top: 3px; border-top: 1px solid var(--t4bd);
+  font: italic 500 13px/1.45 Lora, serif; color: var(--t4body); cursor: pointer;
+  text-wrap: pretty;
+}
+.br7-revpicker-alt:hover { color: var(--t4ink); }
+.br7-revpicker .br7-rev-acts { justify-content: flex-start; gap: 14px; margin-top: 8px; }
+.br7-revpicker-ta {
+  width: 100%; min-height: 74px; box-sizing: border-box; resize: vertical;
+  background: none; border: 1px solid var(--t4bd); border-radius: 10px;
+  padding: 8px 10px; font: italic 500 13.5px/1.5 Lora, serif; color: var(--t4ink);
+  outline: none; caret-color: var(--acc);
+}

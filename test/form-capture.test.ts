@@ -12,17 +12,19 @@ import type { ExchangeEntry } from "../src/types.ts";
 import type { LlmAdapter } from "../src/llm.ts";
 
 const pb = PLAYBOOKS.role_models;
+const mediaPb = PLAYBOOKS.favorite_media;
 
 interface Pull { names: string[]; parents: string[]; no_more: boolean }
 
-/** Shape-routing fake: extraction by schema, comment by absence of schema.
- * The checker/stageTurn shape is forbidden here — form mode has no judge. */
-function fakeLlm(pulls: Pull[]): LlmAdapter {
+/** Shape-routing fake for named nodes: extraction by schema, the mirror by
+ * its combined schema (enrich) or plain completion. The judge shape is
+ * forbidden — capture has no judge. */
+function namedLlm(pulls: Pull[]): LlmAdapter {
   return {
     describe: () => "fake",
     complete: async (opts: { jsonSchema?: { properties?: Record<string, unknown> } }) => {
       const props = opts.jsonSchema?.properties ?? {};
-      if ("results" in props) throw new Error("the judge was consulted in form mode");
+      if ("results" in props) throw new Error("the judge was consulted in capture mode");
       if ("names" in props) {
         const next = pulls.shift();
         if (!next) throw new Error("extraction called with an empty script");
@@ -36,51 +38,20 @@ function fakeLlm(pulls: Pull[]): LlmAdapter {
   } as unknown as LlmAdapter;
 }
 
-interface FakeIO extends SessionIO {
-  said: string[];
-  formPayloads: FormPayload[];
-}
-
-function fakeIo(asks: string[], forms: FormResult[]): FakeIO {
-  const io: FakeIO = {
-    said: [],
-    formPayloads: [],
-    say: (t) => io.said.push(t),
-    sayAnchor: (t) => io.said.push(t),
-    note: () => {},
-    ask: async () => {
-      const a = asks.shift();
-      if (a === undefined) throw new Error("ask called with an empty script");
-      return a;
-    },
-    form: async (payload) => {
-      io.formPayloads.push(payload);
-      const f = forms.shift();
-      if (!f) throw new Error("form called with an empty script");
-      return f;
-    },
-  };
-  return io;
-}
-
-const fill = (admire: string, same: string, different: string): FormResult =>
-  ({ action: "submit", fields: { admire, same, different } });
-const sharedAnswer = (v: string): FormResult => ({ action: "submit", fields: { shared_by_all: v } });
-
 beforeEach(() => { process.env.CC_FORM_CAPTURE = "1"; });
 afterEach(() => { delete process.env.CC_FORM_CAPTURE; });
 
-test("three mentions become three cards, verbatim in the transcript, no judge", async () => {
-  const io = fakeIo(
-    ["I admired Lincoln.", "Also Edison.", "And Walt Disney."],
-    [
-      fill("He never gave up", "I keep going too", "He spoke up, I do not yet"),
-      fill("Imaginative and practical", "I love building things", "He told people what to do"),
-      fill("Built imaginative worlds", "I want to build worlds too", "He had a whole studio"),
-      sharedAnswer("They all made themselves heard"),
-    ],
-  );
-  const llm = fakeLlm([
+test("role models: mention names them, three questions each, gallery fills on the wall", async () => {
+  const io = slotIo([
+    "I admired Lincoln.",
+    "He never gave up", "I keep going too", "He spoke up, I do not yet",
+    "Also Edison.",
+    "Imaginative and practical", "I love building things", "He told people what to do",
+    "And Walt Disney.",
+    "Built imaginative worlds", "I want to build worlds too", "He had a whole studio",
+    "They all made themselves heard",
+  ]);
+  const llm = namedLlm([
     { names: ["Lincoln"], parents: [], no_more: false },
     { names: ["Edison"], parents: [], no_more: false },
     { names: ["Walt Disney"], parents: [], no_more: false },
@@ -88,73 +59,82 @@ test("three mentions become three cards, verbatim in the transcript, no judge", 
   const out = await runElicit(pb, llm, io);
   assert.equal(out.skipped, false);
   assert.equal(out.aborted, false);
-  assert.ok(io.said[0].includes("one at a time"),
-    "the anchor itself carries the one-at-a-time framing");
+  // The wall stands from the first minute: a waiting frame for story 3
+  // exists before anything is named.
+  const early = io.states.find((st) => st.n === 3);
+  assert.ok(early && !early.title, "frame 3 waits from the start");
+  const lincoln = [...io.states].reverse().find((st) => st.n === 1)!;
+  assert.equal(lincoln.title, "Lincoln");
+  assert.equal(lincoln.complete, true);
+  assert.equal(lincoln.values.admire, "He never gave up");
+  assert.equal(lincoln.values.different, "He spoke up, I do not yet");
   const text = out.exchange.map((e) => e.text).join("\n");
-  for (const marker of ["[Model 1/3] Lincoln", "[Model 2/3] Edison", "[Model 3/3] Walt Disney"]) {
-    assert.ok(text.includes(marker), `transcript carries ${marker}`);
-  }
-  assert.ok(text.includes("He never gave up"), "field values are in the transcript verbatim");
+  assert.ok(text.includes("How are you similar to them?"), "baked prompts in the transcript");
   assert.ok(text.includes("They all made themselves heard"), "shared line recorded");
-  const comments = io.said.filter((s) => s.includes("Warm words"));
-  assert.equal(comments.length, 3, "one mirror line per card");
-  // Cards asked for exactly the playbook's fields, in order.
-  assert.deepEqual(io.formPayloads[0].fields.map((f) => f.id), ["admire", "same", "different"]);
+  assert.equal(io.said.filter((t) => t.includes("Warm words")).length, 3, "one mirror per model");
 });
 
-test("one message naming all three yields three cards and no extra asks", async () => {
-  const io = fakeIo(
-    ["Lincoln, Edison and Disney."],
-    [fill("a", "b", "c"), fill("a", "b", "c"), fill("a", "b", "c"), sharedAnswer("")],
-  );
-  const llm = fakeLlm([{ names: ["Lincoln", "Edison", "Disney"], parents: [], no_more: false }]);
+test("one message naming all three queues them — one mention, nine questions", async () => {
+  const io = slotIo([
+    "Lincoln, Edison and Disney.",
+    "a", "b", "c", "a", "b", "c", "a", "b", "c",
+    "",
+  ]);
+  const llm = namedLlm([{ names: ["Lincoln", "Edison", "Disney"], parents: [], no_more: false }]);
   const out = await runElicit(pb, llm, io);
-  assert.equal(out.exchange.filter((e) => /^\[/.test(e.text)).length, 3);
+  const titles = [1, 2, 3].map((n) => [...io.states].reverse().find((st) => st.n === n)!.title);
+  assert.deepEqual(titles, ["Lincoln", "Edison", "Disney"]);
+  assert.ok(!out.aborted);
 });
 
-test("a parent becomes a guide line, never a card", async () => {
-  const io = fakeIo(
-    ["My mother.", "Then Lincoln.", "really, no one else"],
-    [fill("a", "b", "c"), sharedAnswer("")],
-  );
-  const llm = fakeLlm([
+test("a parent becomes a guide line, never a frame", async () => {
+  const io = slotIo([
+    "My mother.",
+    "Then Lincoln.",
+    "a", "b", "c",
+    "really, no one else",
+    "",
+  ]);
+  const llm = namedLlm([
     { names: [], parents: ["your mother"], no_more: false },
     { names: ["Lincoln"], parents: [], no_more: true },
     { names: [], parents: [], no_more: true },
   ]);
   const out = await runElicit(pb, llm, io);
   const text = out.exchange.map((e) => e.text).join("\n");
-  assert.ok(/guide/.test(text), "the parent is honored as a guide in the transcript");
-  assert.equal(out.exchange.filter((e) => /^\[/.test(e.text)).length, 1, "only Lincoln got a card");
+  assert.ok(/guide/.test(text), "the parent is honored as a guide");
+  const titled = io.states.filter((st) => st.title);
+  assert.ok(titled.every((st) => st.title === "Lincoln"), "only Lincoln got a frame");
   assert.equal(out.skipped, false);
 });
 
-test("'no one else' gets one nudge, then closes to the shared question", async () => {
-  const io = fakeIo(
-    ["Lincoln.", "no one else really", "really no one"],
-    [fill("a", "b", "c"), sharedAnswer("just him")],
-  );
-  const llm = fakeLlm([
+test("'no one else' below three earns the single nudge, then closes", async () => {
+  const io = slotIo([
+    "Lincoln.",
+    "a", "b", "c",
+    "no one else really",
+    "really no one",
+    "just him",
+  ]);
+  const llm = namedLlm([
     { names: ["Lincoln"], parents: [], no_more: false },
     { names: [], parents: [], no_more: true },
     { names: [], parents: [], no_more: true },
   ]);
   const out = await runElicit(pb, llm, io);
   assert.equal(out.skipped, false);
-  assert.ok(out.exchange.some((e) => e.text.includes("works best with three")), "the single nudge appeared");
-  assert.ok(out.exchange.some((e) => e.text === "just him"));
-  assert.ok(io.formPayloads.every((p) => (p.fields ?? []).length > 0),
-    "no chip-only payloads — a submitted card moves straight on");
+  assert.ok(out.exchange.some((e) => e.text.includes("works best with three")), "the single nudge");
+  assert.ok(out.exchange.some((e) => e.text === "just him"), "the shared answer landed");
 });
 
 test("/skip with nothing shared closes the step as skipped", async () => {
-  const io = fakeIo(["/skip"], []);
-  const out = await runElicit(pb, fakeLlm([]), io);
+  const io = slotIo(["/skip"]);
+  const out = await runElicit(pb, namedLlm([]), io);
   assert.equal(out.skipped, true);
-  assert.equal(io.formPayloads.length, 0);
+  assert.equal(io.states.filter((st) => st.title).length, 0);
 });
 
-test("flag off = the classic interview, cards never shown", async () => {
+test("flag off = the classic judged interview", async () => {
   delete process.env.CC_FORM_CAPTURE;
   let sawChecker = false;
   const llm = {
@@ -167,39 +147,43 @@ test("flag off = the classic interview, cards never shown", async () => {
       return "And who else?";
     },
   } as unknown as LlmAdapter;
-  const io = fakeIo(["Lincoln", "/quit"], []);
+  const io = slotIo(["Lincoln", "/quit"]);
   const out = await runElicit(pb, llm, io);
-  assert.equal(io.formPayloads.length, 0, "no cards without the flag");
-  assert.ok(io.said[0].includes("one at a time"),
-    "one anchor wording on every path — the classic hears it too");
   assert.ok(sawChecker, "the judge runs on the classic path");
+  assert.equal(io.states.length, 0, "no frames without the flag");
   assert.equal(out.aborted, true);
 });
 
-test("resume with a pending card re-issues it without a duplicate marker", async () => {
+test("named resume: values rebuild from prompts, titles re-extract from mentions", async () => {
+  const admire = "What did you admire about them — what were they like, through your eyes back then?";
   const exchange: ExchangeEntry[] = [
-    { speaker: "interviewer", text: "opener" },
-    { speaker: "user", text: "Lincoln" },
-    { speaker: "interviewer", text: "[Model 1/3] Lincoln — a · b · c" },
+    { speaker: "interviewer", text: "Hey — glad you're here.\n\n" + pb.elicit!.stages[0].opening.trim() },
+    { speaker: "user", text: "Lincoln, I think." },
+    { speaker: "interviewer", text: admire },
+    { speaker: "user", text: "He never gave up" },
+    { speaker: "interviewer", text: "How are you similar to them?" },
   ];
-  const io = fakeIo(
-    ["no one else", "really"],
-    [fill("x", "y", "z"), sharedAnswer("")],
-  );
-  const llm = fakeLlm([
+  const io = slotIo([
+    "I keep going too",
+    "He spoke up, I do not yet",
+    "no one else",
+    "really no one",
+    "",
+  ]);
+  const llm = namedLlm([
+    { names: ["Lincoln"], parents: [], no_more: false }, // resume re-extraction
     { names: [], parents: [], no_more: true },
     { names: [], parents: [], no_more: true },
   ]);
   const out = await runElicit(pb, llm, io, { exchange, stageIndex: 0 });
-  assert.equal(out.exchange.filter((e) => e.text.startsWith("[Model 1/3]")).length, 1, "marker not duplicated");
-  assert.ok(out.exchange.some((e) => e.text.includes("x")), "the pending card was filled");
+  const st = [...io.states].reverse().find((x) => x.n === 1)!;
+  assert.equal(st.title, "Lincoln", "the title came back through re-extraction");
+  assert.equal(st.values.admire, "He never gave up", "stored answers survive");
+  assert.equal(st.values.same, "I keep going too", "the flow continued mid-entity");
+  assert.ok(!out.aborted);
 });
 
 test("an unparseable extraction probes instead of crashing", async () => {
-  const io = fakeIo(
-    ["someone from my childhood", "Lincoln", "that's all", "truly no one"],
-    [fill("a", "b", "c"), sharedAnswer("")],
-  );
   const raws = [
     "not json at all",
     JSON.stringify({ names: ["Lincoln"], parents: [], no_more: false }),
@@ -213,181 +197,77 @@ test("an unparseable extraction probes instead of crashing", async () => {
       return "Warm words.";
     },
   } as unknown as LlmAdapter;
+  const io = slotIo(["someone", "Lincoln", "a", "b", "c", "no more", "truly", ""]);
   const out = await runElicit(pb, llm, io);
   const text = out.exchange.map((e) => e.text).join("\n");
-  assert.ok(/need to be famous|не обязательно/.test(text), "the baked probe line appeared");
-  assert.equal(out.skipped, false);
-});
-
-
-// ── replay collapse: cards come back as cards ─────────────────────────────
-
-import { collapseFormCaptures } from "../public/draft-view.js";
-
-test("replay folds marker + pairs into one card and keeps conversation", () => {
-  const entries = [
-    { speaker: "interviewer", text: "opener" },
-    { speaker: "user", text: "Jesus Christ I think" },
-    { speaker: "interviewer", text: "[Model 1/3] Jesus Christ — What did you admire · How similar · How different" },
-    { speaker: "interviewer", text: "Jesus Christ — What did you admire about them?" },
-    { speaker: "user", text: "Kind, protected everyone" },
-    { speaker: "interviewer", text: "Jesus Christ — How are you similar to them?" },
-    { speaker: "user", text: "Attentive to people as well" },
-    { speaker: "interviewer", text: "Kindness and protection — those came through clearly." },
-  ] as { speaker: "interviewer" | "user"; text: string }[];
-  const out = collapseFormCaptures(entries) as ({ card?: { title: string; heading: string; fields: { label: string; value: string }[] } } & { text?: string })[];
-  assert.equal(out.length, 4, "opener, mention, card, mirror");
-  const card = out[2].card!;
-  assert.equal(card.title, "Jesus Christ");
-  assert.equal(card.heading, "Model 1/3");
-  assert.deepEqual(card.fields.map((f) => f.value), ["Kind, protected everyone", "Attentive to people as well"]);
-  assert.ok(out[3].text!.includes("came through clearly"), "the mirror stays conversation");
-});
-
-test("replay folds a later (updated) pair into its card", () => {
-  const entries = [
-    { speaker: "interviewer", text: "[Model 1/3] Zorro — labels" },
-    { speaker: "interviewer", text: "Zorro — What did you admire?" },
-    { speaker: "user", text: "first pass" },
-    { speaker: "interviewer", text: "warm mirror line" },
-    { speaker: "interviewer", text: "(updated) Zorro — What did you admire?" },
-    { speaker: "user", text: "first pass, and his speeches" },
-  ] as { speaker: "interviewer" | "user"; text: string }[];
-  const out = collapseFormCaptures(entries) as { card?: { fields: { label: string; value: string }[] } }[];
-  assert.equal(out.length, 2, "card + mirror only — the update merged in");
-  assert.equal(out[0].card!.fields[0].value, "first pass, and his speeches");
-});
-
-test("replay drops a marker that never got its pairs", () => {
-  const entries = [
-    { speaker: "interviewer", text: "[Model 1/3] Zorro — labels" },
-  ] as { speaker: "interviewer" | "user"; text: string }[];
-  assert.equal(collapseFormCaptures(entries).length, 0);
-});
-
-test("resume on an already-asked 'who else' waits instead of asking twice", async () => {
-  const prompt = "Who else did you admire back then?";
-  const exchange: ExchangeEntry[] = [
-    { speaker: "interviewer", text: "opener" },
-    { speaker: "user", text: "Lincoln" },
-    { speaker: "interviewer", text: "[Model 1/3] Lincoln — a · b · c" },
-    { speaker: "interviewer", text: "Lincoln — What did you admire about them?" },
-    { speaker: "user", text: "He never gave up" },
-    { speaker: "interviewer", text: "warm mirror" },
-    { speaker: "interviewer", text: prompt },
-  ];
-  const io = fakeIo(["no one else", "really no one"], [sharedAnswer("")]);
-  const llm = fakeLlm([
-    { names: [], parents: [], no_more: true },
-    { names: [], parents: [], no_more: true },
-  ]);
-  const out = await runElicit(pb, llm, io, { exchange, stageIndex: 0 });
-  assert.equal(out.exchange.filter((e) => e.text === prompt).length, 1, "the question is not repeated");
-  assert.equal(out.skipped, false);
-});
-
-// ── favorite_media: same pattern, its own copy and min ────────────────────
-
-const mediaPb = PLAYBOOKS.favorite_media;
-const fillMedia = (attractions: string): FormResult => ({ action: "submit", fields: { attractions } });
-
-test("media: two favorites and 'that's all' close without a nudge (min=2)", async () => {
-  const io = fakeIo(
-    ["Star Trek mostly.", "The exploration bits.", "And Nat Geo. That's all really.", "The photo essays."],
-    [fillMedia("New worlds every week"), fillMedia("Real places, real photos")],
-  );
-  const llm = fakeLlm([
-    { names: ["Star Trek"], parents: [], no_more: false },
-    { names: ["Nat Geo"], parents: [], no_more: true },
-  ]);
-  const out = await runElicit(mediaPb, llm, io);
-  assert.equal(out.skipped, false);
-  const text = out.exchange.map((e) => e.text).join("\n");
-  assert.ok(!/enough|works best/.test(text), "no nudge at min");
-  assert.equal(out.exchange.filter((e) => /^\[/.test(e.text)).length, 2, "two cards");
-  assert.ok(text.includes("[Favorite 1/3] Star Trek"), "media entity label on the marker");
-  // No shared question declared — the step ends after the last card.
-  assert.ok(!io.formPayloads.some((p) => p.fields.some((f) => f.id === "shared_by_all")));
-});
-
-test("media: stopping at one gets the playbook's own nudge, then closes", async () => {
-  const io = fakeIo(
-    ["Only Star Trek.", "the crew figuring things out", "really nothing else"],
-    [fillMedia("New worlds")],
-  );
-  const llm = fakeLlm([
-    { names: ["Star Trek"], parents: [], no_more: true },
-    { names: [], parents: [], no_more: true },
-  ]);
-  const out = await runElicit(mediaPb, llm, io);
-  assert.ok(out.exchange.some((e) => e.text.includes("Two favorites are enough")),
-    "the yaml's fewer_prompt speaks, not the engine fallback");
-  assert.equal(out.skipped, false);
-});
-
-test("media: the extraction call carries the playbook's subject hint", async () => {
-  let system = "";
-  const llm = {
-    describe: () => "fake",
-    complete: async (opts: { system: string; jsonSchema?: { properties?: Record<string, unknown> } }) => {
-      if (opts.jsonSchema && "names" in (opts.jsonSchema.properties ?? {})) {
-        system = opts.system;
-        return JSON.stringify({ names: ["Star Trek"], parents: [], no_more: false });
-      }
-      return "Warm words.";
-    },
-  } as unknown as LlmAdapter;
-  const out = await runElicit(mediaPb, llm, fakeIo(["Star Trek.", "the crew", "/skip"], [fillMedia("worlds")]));
-  assert.ok(system.includes("regular favorites the user keeps returning to"), "hint in the extraction system");
+  assert.ok(/need to be famous|не обязательно|anyone|counts/i.test(text), "a probe line appeared");
   assert.ok(!out.aborted);
 });
 
-test("media: the enrich question and its answer land adjacent in the record", async () => {
-  const io = fakeIo(
-    ["Star Trek mostly.", "The exploration bits.", "And Nat Geo, that's all.", "The photo essays."],
-    [fillMedia("New worlds every week"), fillMedia("Real places")],
-  );
-  const llm = fakeLlm([
+// ── favorite_media: one slot, the enrich follow-up, the wall ──────────────
+
+test("media: mention, one question, enrich Q/A beside its question, catalog fills", async () => {
+  const io = slotIo([
+    "Star Trek mostly.",
+    "New worlds every week",
+    "The exploration bits.",
+    "And Nat Geo. That's all really.",
+    "Real places, real photos",
+    "The photo essays.",
+  ]);
+  const llm = namedLlm([
     { names: ["Star Trek"], parents: [], no_more: false },
     { names: ["Nat Geo"], parents: [], no_more: true },
   ]);
   const out = await runElicit(mediaPb, llm, io);
+  assert.equal(out.skipped, false);
+  const st1 = [...io.states].reverse().find((x) => x.n === 1)!;
+  assert.equal(st1.title, "Star Trek");
+  assert.equal(st1.values.attractions, "New worlds every week");
   const qi = out.exchange.findIndex((e) => e.text === "Which part of it do you go to first?");
   assert.ok(qi > 0, "the enrich question is in the record");
   assert.equal(out.exchange[qi + 1]?.speaker, "user");
   assert.equal(out.exchange[qi + 1]?.text, "The exploration bits.");
-  assert.ok(io.said.includes("Which part of it do you go to first?"), "the question was actually asked");
+  const text = out.exchange.map((e) => e.text).join("\n");
+  assert.ok(!/enough|works best/.test(text), "no nudge at min");
+  // The enriching follow-up is a real question of the card: no complete
+  // state exists without its answer, and the answer lands in the values.
+  assert.equal(st1.complete, true);
+  assert.equal(st1.values.enrich, "The exploration bits.");
+  for (const s of io.states) {
+    if (s.complete) assert.ok("enrich" in s.values, "a card never completes without its enrich answer");
+    if (s.n === 1 && !("enrich" in s.values)) assert.equal(s.complete, false);
+  }
 });
 
-test("media: /skip at the enrich question skips the question, not the step", async () => {
-  const io = fakeIo(
-    ["Star Trek.", "/skip", "nothing else", "truly nothing"],
-    [fillMedia("worlds")],
-  );
-  const llm = fakeLlm([
-    { names: ["Star Trek"], parents: [], no_more: false },
-    { names: [], parents: [], no_more: true },
-    { names: [], parents: [], no_more: true },
+test("media resume: an interrupted enrich re-asks, and the walker recovers a stored enrich answer", async () => {
+  // Interrupted AFTER the enrich Q/A of entity 1: the walker must rebuild it
+  // as complete (enrich recovered from the unprompted turn), and the resumed
+  // session continues at the next mention.
+  const prior: ExchangeEntry[] = [
+    { speaker: "interviewer", text: "Hey — glad you're here.\n\n" + mediaPb.elicit!.stages[0].opening.trim() },
+    { speaker: "user", text: "Star Trek mostly." },
+    { speaker: "interviewer", text: "What do you like about it? What attracts you to it?" },
+    { speaker: "user", text: "New worlds every week" },
+    { speaker: "interviewer", text: "Which part of it do you go to first?" },
+    { speaker: "user", text: "The exploration bits." },
+  ];
+  const io = slotIo([
+    "And Nat Geo. That's all really.",
+    "Real places, real photos",
+    "The photo essays.",
   ]);
-  const out = await runElicit(mediaPb, llm, io);
-  assert.ok(!out.exchange.some((e) => e.text === "Which part of it do you go to first?"),
-    "a declined question stays out of the record");
-  assert.equal(out.skipped, false, "the step itself completed");
-});
-
-test("role_models keeps the plain mirror — no enrich question, no extra ask", async () => {
-  const io = fakeIo(
-    ["Lincoln.", "no one else", "really no one"],
-    [fill("a", "b", "c"), sharedAnswer("")],
-  );
-  const llm = fakeLlm([
-    { names: ["Lincoln"], parents: [], no_more: false },
-    { names: [], parents: [], no_more: true },
-    { names: [], parents: [], no_more: true },
+  const llm = namedLlm([
+    { names: ["Star Trek"], parents: [], no_more: false }, // title re-extraction
+    { names: ["Nat Geo"], parents: [], no_more: true },
   ]);
-  const out = await runElicit(pb, llm, io);
-  assert.ok(!out.exchange.some((e) => e.text.includes("go to first")), "no enrich for a spec without one");
-  assert.equal(out.aborted, false);
+  const out = await runElicit(mediaPb, llm, io, { exchange: prior, stageIndex: 0 });
+  assert.equal(out.skipped, false);
+  const st1 = [...io.states].reverse().find((x) => x.n === 1)!;
+  assert.equal(st1.complete, true, "entity 1 resumed complete — enrich answer recovered");
+  assert.equal(st1.values.enrich, "The exploration bits.");
+  const st2 = [...io.states].reverse().find((x) => x.n === 2)!;
+  assert.equal(st2.values.enrich, "The photo essays.");
 });
 
 // ── slots mode: ER — three baked questions, the card fills itself ─────────
@@ -446,7 +326,7 @@ test("slots: one story fills body, feeling, headline — the card freezes", asyn
   ]);
   const out = await runElicit(erPb, llm, io);
   assert.equal(out.skipped, false);
-  const last = io.states[io.states.length - 1];
+  const last = [...io.states].reverse().find((st) => st.n === 1)!;
   assert.equal(last.complete, true);
   assert.equal(last.values.headline, "Boy Vanishes on Purpose");
   assert.equal(last.values.body, "I hid under the stairs and everyone was looking for me.");
@@ -474,7 +354,7 @@ test("slots: a verbless headline gets ONE advisory nudge, then their word stands
   const out = await runElicit(erPb, llm, io);
   const nudges = io.said.filter((s) => s.includes("energy from a verb") || s.includes("глагол"));
   assert.equal(nudges.length, 1, "one-shot, never a gate");
-  const last = io.states[io.states.length - 1];
+  const last = [...io.states].reverse().find((st) => st.n === 1)!;
   assert.equal(last.values.headline, "The Long Way Around, I like it");
   assert.equal(out.skipped, false);
 });
@@ -498,7 +378,7 @@ test("slots: a blank earns three verb-bearing suggestions in chat", async () => 
   ]);
   const out = await runElicit(erPb, llm, io);
   assert.ok(io.said.some((s) => s.startsWith("Maybe:") && s.includes("Mother Doubts")), "suggestions offered");
-  const last = io.states[io.states.length - 1];
+  const last = [...io.states].reverse().find((st) => st.n === 1)!;
   assert.equal(last.values.headline, "Girl Spots the Smoke First");
   assert.ok(!out.aborted);
 });
@@ -521,4 +401,76 @@ test("slots: flag off keeps ER classic; no cardState surface keeps it classic to
   assert.ok(sawChecker, "classic judge ran without the flag");
   assert.equal(io.states.length, 0);
   assert.equal(out.aborted, true);
+});
+
+// ── the ER readout wears its clippings ────────────────────────────────────
+
+import { makeRenderer } from "../public/draft-view.js";
+
+test("the ER artifact reads back as a clipping stack", () => {
+  const t = (k: string, ...a: unknown[]) => {
+    if (k === "er_clip_foot") return `Early recollection · ${a[0]} of ${a[1]}`;
+    if (k === "models_heading_soft") return "Your words, kept exactly.";
+    return k;
+  };
+  const esc = (x: string) => String(x);
+  const render = makeRenderer({ esc, t, markVerbatim: (x: string) => x });
+  const html = render({
+    recollections: [
+      { order: 2, scene_phrases: ["held the gate", "worked the pin with a spoon"], feeling: "pride", headline: "Five-Year-Old Holds the Gate", headline_verb: "holds" },
+      { order: 1, scene_phrases: ["saw smoke over the field"], feeling: "worry", headline: null, headline_verb: null },
+    ],
+  }, [], [], { playbook: "early_recollections" });
+  assert.ok(html.includes("br7-news-record"), "stacked as a record");
+  assert.equal((html.match(/br7-news-clip/g) ?? []).length, 2, "one clipping per recollection");
+  assert.ok(html.indexOf("saw smoke") < html.indexOf("held the gate"), "sorted by order");
+  assert.ok(html.includes("Five-Year-Old Holds the Gate"));
+  assert.ok(html.includes("— pride"), "feeling as the dateline");
+  assert.ok(html.includes("is-pending"), "a headline-less story shows the pending slot");
+  assert.ok(!html.includes("headline_verb"), "internals never render");
+});
+
+test("role models read back as gallery labels; media as catalog cards", () => {
+  const t = (k: string, ...a: unknown[]) => {
+    const m: Record<string, string> = {
+      rm_similarities: "Alike", rm_differences: "Unlike", entity_guide: "Guide",
+      named_first: "Named first", models_heading_soft: "Your words, kept exactly.",
+    };
+    if (k === "entity_model") return `Model ${a[0]}`;
+    if (k === "media_foot") return `Favorite media · ${a[0]} of ${a[1]}`;
+    return m[k] ?? k;
+  };
+  const esc = (x: string) => String(x);
+  const render = makeRenderer({ esc, t, markVerbatim: (x: string) => x });
+  const gal = render({
+    models: [{ name: "Nana", named_order: 1, descriptors: [{ text: "calm when everything leaked", spoken_order: 1 }], similarities: ["I go quiet and steady"], differences: ["She never hurried"] }],
+    guides: [{ name: "Mother", relationship: "my mother", descriptors: ["kept everyone fed"] }],
+  }, [], [], { playbook: "role_models" });
+  assert.ok(gal.includes("br7-gal-name") && gal.includes("Nana"), "museum label with the display name");
+  assert.ok(gal.includes("Alike") && gal.includes("I go quiet and steady"), "the alike/unlike pair");
+  assert.ok(gal.includes("— my mother"), "a guide wears their relationship as the origin line");
+  assert.ok((gal.match(/br7-news-card/g) ?? []).length === 2, "model + guide, one label each");
+
+  const cat = render({
+    media: [{ title: "r/nursing", medium: "website", attractions: ["strangers steadying strangers"], named_order: 1 }],
+  }, [], [], { playbook: "favorite_media" });
+  assert.ok(cat.includes("br7-cat-title") && cat.includes("r/nursing"), "catalog card title");
+  assert.ok(cat.includes("br7-cat-kind") && cat.includes("website"), "the KIND from our medium field");
+  assert.ok(cat.includes("br7-cat-note") && cat.includes("strangers steadying"), "attractions on the ruled lines");
+});
+
+test("a long ER story folds under its abstract; a short one prints in full", () => {
+  const t = (k: string, ...a: unknown[]) => {
+    if (k === "er_clip_foot") return `Early recollection · ${a[0]} of ${a[1]}`;
+    if (k === "er_full_story") return "Read the full story ▸";
+    if (k === "models_heading_soft") return "Your words, kept exactly.";
+    return k;
+  };
+  const render = makeRenderer({ esc: (x: string) => String(x), t, markVerbatim: (x: string) => x });
+  const short = render({ recollections: [{ order: 1, story: "I hid under the stairs.", scene_phrases: ["hid under the stairs"], feeling: "thrill", headline: "Boy Vanishes", headline_verb: "vanishes" }] }, [], [], { playbook: "early_recollections" });
+  assert.ok(short.includes("I hid under the stairs."), "short story prints in full");
+  assert.ok(!short.includes("br7-news-fold"), "no fold when short");
+  const long = render({ recollections: [{ order: 1, story: "x".repeat(500), scene_phrases: ["the load-bearing phrase"], feeling: "calm", headline: "Long Story Holds", headline_verb: "holds" }] }, [], [], { playbook: "early_recollections" });
+  assert.ok(long.includes("br7-news-fold") && long.includes("Read the full story ▸"), "long story folds");
+  assert.ok(long.includes("the load-bearing phrase"), "the abstract stays visible above the fold");
 });

@@ -595,18 +595,17 @@ function connect(id, { resuming = false, review = false, surface } = {}) {
   const modeParam = review ? "&mode=review" : "";
   // Capability handshake: only a surface that renders capture cards invites
   // them — everyone else keeps the classic interview, whatever the flags say.
-  const cardsParam = wsSurface.form ? "&cards=1" : "";
+  const cardsParam = wsSurface.cardState ? "&cards=1" : "";
   const profileParam = profile === "default" ? "" : `&profile=${encodeURIComponent(profile)}`;
   ws = new WebSocket(`ws://${location.host}/ws?playbook=${id}${langParam}${resumeParam}${modeParam}${profileParam}${cardsParam}`);
 
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.type === "say") wsSurface.say(msg.text, Boolean(msg.anchor));
+    if (msg.type === "say") wsSurface.say(msg.text, Boolean(msg.anchor), msg.kind);
     else if (msg.type === "note") wsSurface.note(msg.text);
     else if (msg.type === "error") wsSurface.error(msg.text);
     else if (msg.type === "ask") wsSurface.ask(msg.text);
     else if (msg.type === "review") wsSurface.review(msg.payload);
-    else if (msg.type === "form") wsSurface.form?.(msg.payload);
     else if (msg.type === "card_state") wsSurface.cardState?.(msg.state);
     else if (msg.type === "done") wsSurface.done(msg.text);
   };

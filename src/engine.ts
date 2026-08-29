@@ -31,7 +31,7 @@ export type ReviewAction =
   | { action: "reprocess" };
 
 export interface SessionIO {
-  say(text: string): void;
+  say(text: string, kind?: SayKind): void;
   note(text: string): void;
   ask(prompt: string): Promise<string>;
   /** Called after every exchange so the caller can persist progress incrementally. */
@@ -40,9 +40,6 @@ export interface SessionIO {
   review?(payload: ReviewPayload): Promise<ReviewAction>;
   /** A deterministic anchor-question message (baked, not model-generated). Falls back to say(). */
   sayAnchor?(text: string): void;
-  /** Atomic capture card. Absent on surfaces without cards — the engine then
-   * keeps the classic interview regardless of flags. */
-  form?(payload: FormPayload): Promise<FormResult>;
   /** Slots-mode card state: the surface renders/updates one live card per
    * entity as its slots fill. Fire-and-forget display, never awaited. */
   cardState?(state: CardState): void;
@@ -54,30 +51,22 @@ export interface CardState {
   n: number;
   count: number;
   heading: string;
+  /** The entity's name, once a mention has named it (named nodes only). */
+  title?: string;
   /** Slot values so far, by slot id (e.g. body, feeling, headline). */
   values: Record<string, string>;
   /** All slots filled — the surface freezes the card. */
   complete: boolean;
+  /** How many stories are complete — waiting frames word themselves by it. */
+  done?: number;
 }
 
-/** A card put in front of the user: labeled inputs, chip actions, or both.
- * Everything here is already translated — the surface renders, never decides. */
-export interface FormPayload {
-  /** Card heading (the entity's name, or the closing question). */
-  title: string;
-  /** Small eyebrow line, e.g. "Model 2/3". */
-  heading?: string;
-  fields: { id: string; label: string; value?: string }[];
-  /** Chip actions rendered under the card. A payload with no fields is a
-   * pure choice. "submit" is implicit whenever fields exist. */
-  actions?: { id: string; label: string }[];
-}
+/** Presentation hint for a baked line — the surface may style it (the
+ * verb nudge as an editor's pencil note, suggestions as typeset headlines
+ * that prefill the composer). Plain text everywhere else. */
+export type SayKind = "nudge" | "suggestions";
 
-export interface FormResult {
-  /** "submit" or a chip id. */
-  action: string;
-  fields?: Record<string, string>;
-}
+
 
 export interface SessionLang {
   code: string;
@@ -406,10 +395,8 @@ export async function runElicit(
   // Atomic capture: with the flag on, a card-capable surface, and a playbook
   // that declares a form, the whole elicit runs mechanically — the user's
   // words land in fields, doneness is arithmetic, and no judge is consulted.
-  if (cfg("CC_FORM_CAPTURE") === "1" && pb.elicit?.form) {
-    const f = pb.elicit.form;
-    if (f.mode === "slots" && io.cardState) return runSlotsElicit(pb, llm, io, resume, lang);
-    if (f.mode !== "slots" && io.form) return runFormElicit(pb, llm, io, resume, lang);
+  if (cfg("CC_FORM_CAPTURE") === "1" && pb.elicit?.form?.mode === "slots" && io.cardState) {
+    return runSlotsElicit(pb, llm, io, resume, lang);
   }
   const exchange: ExchangeEntry[] = resume ? [...resume.exchange] : [];
   // Graceful-skip bookkeeping: a session where no stage ever completed and
@@ -595,288 +582,6 @@ const FORM_COPY = {
 const pick = <T,>(m: { en: T; ru: T }, lang?: SessionLang): T =>
   (lang?.code === "ru" ? m.ru : m.en);
 
-/** The synthesized interviewer entry that issues one capture card. The bracket
- * marker is the resume anchor: `[<entity_label> n/count] <name> — <labels>`. */
-function formIssueEntry(spec: FormSpec, n: number, name: string, lang?: SessionLang): string {
-  const label = loc(spec.entity_label, spec.entity_label_i18n, lang);
-  const labels = spec.fields.map((f) => loc(f.label, f.label_i18n, lang));
-  return `[${label} ${n}/${spec.count}] ${name} — ${labels.join(" · ")}`;
-}
-
-const FORM_MARKER = /^\[[^\]]+ (\d+)\/(\d+)\] (.+?) — /;
-
-/** A submitted card folds into the transcript as question/answer pairs — the
- * interviewer entry carries the entity and the label, the user entry carries
- * the field value untouched. Extraction reads it like any interview, and the
- * verbatim pool holds nothing but the user's own words. */
-function formPairs(
-  spec: FormSpec, name: string, fields: Record<string, string>, lang?: SessionLang, only?: Set<string>,
-): { q: string; a: string }[] {
-  const pairs: { q: string; a: string }[] = [];
-  for (const f of spec.fields) {
-    if (only && !only.has(f.id)) continue;
-    const v = (fields[f.id] ?? "").trim();
-    if (v) pairs.push({ q: `${name} — ${loc(f.label, f.label_i18n, lang)}`, a: v });
-  }
-  return pairs;
-}
-
-/** Atomic capture for a form-declaring playbook: one free "who?" mention in
- * chat (the anchor stays the anchor), a name pulled by a tiny extraction call,
- * a card per entity, one warm mirror line after each submit, chips instead of
- * judgment for what happens next. Doneness is counting. */
-async function runFormElicit(
-  pb: Playbook,
-  llm: LlmAdapter,
-  io: SessionIO,
-  resume?: ResumeState,
-  lang?: SessionLang,
-): Promise<ElicitResult> {
-  const spec = pb.elicit!.form!;
-  const anchor = pb.elicit!.stages[0];
-  const exchange: ExchangeEntry[] = resume ? [...resume.exchange] : [];
-  const record = (speaker: "interviewer" | "user", text: string): void => {
-    exchange.push({ speaker, text });
-    if (exchange.some((e) => e.speaker === "user")) io.onTurn?.(exchange, 0);
-  };
-
-  // ----- resume: re-derive progress from the transcript itself — the marker
-  // entries make the form state a pure function of what was already said. An
-  // entity is complete when any user entry follows its marker before the next
-  // marker (a submitted card always records its pairs atomically).
-  const done: string[] = [];
-  let pendingForm: string | null = null;
-  let pendingMention: string | null = null;
-  const markers: { i: number; name: string }[] = [];
-  for (let i = 0; i < exchange.length; i++) {
-    const e = exchange[i];
-    if (e.speaker !== "interviewer") continue;
-    const m = FORM_MARKER.exec(e.text);
-    if (m) markers.push({ i, name: m[3] });
-  }
-  for (let k = 0; k < markers.length; k++) {
-    const from = markers[k].i + 1;
-    const to = k + 1 < markers.length ? markers[k + 1].i : exchange.length;
-    const answered = exchange.slice(from, to).some((e) => e.speaker === "user");
-    if (answered) done.push(markers[k].name);
-    else if (k === markers.length - 1) pendingForm = markers[k].name;
-  }
-  if (!pendingForm && exchange.length > 0 && exchange[exchange.length - 1].speaker === "user"
-    && !FORM_MARKER.exec(exchange[exchange.length - 2]?.text ?? "")) {
-    // Died between a mention and its card: run the extraction again.
-    pendingMention = exchange[exchange.length - 1].text;
-  }
-
-  if (exchange.length === 0) {
-    const opener = [
-      GREETINGS[lang?.code ?? "en"] ?? GREETINGS.en,
-      stagePreamble(anchor, lang),
-      // The anchor itself carries the one-at-a-time framing — one wording,
-      // asked of everyone on every path, word for word.
-      stageOpening(anchor, lang),
-    ].filter(Boolean).join("\n\n");
-    exchange.push({ speaker: "interviewer", text: opener });
-    (io.sayAnchor ?? io.say)(opener);
-  }
-
-  const finish = (): ElicitResult =>
-    ({ exchange, userWords: userWords(exchange), aborted: false, skipped: done.length === 0 });
-
-  // One entity through its card, mirror line (plus the optional enriching
-  // question), and add-or-next chips.
-  const captureEntity = async (name: string, alreadyIssued = false): Promise<"ok" | "quit" | "simulate"> => {
-    const n = done.length + 1;
-    if (!alreadyIssued) {
-      record("interviewer", formIssueEntry(spec, n, name, lang));
-    }
-    const filled = await io.form!({
-      title: name,
-      heading: `${loc(spec.entity_label, spec.entity_label_i18n, lang)} ${n}/${spec.count}`,
-      fields: spec.fields.map((f) => ({ id: f.id, label: loc(f.label, f.label_i18n, lang) })),
-    });
-    const values = filled.fields ?? {};
-    for (const p of formPairs(spec, name, values, lang)) {
-      exchange.push({ speaker: "interviewer", text: p.q });
-      exchange.push({ speaker: "user", text: p.a });
-    }
-    io.onTurn?.(exchange, 0);
-    done.push(name);
-    // The one prose moment per card: a warm mirror — and, when the playbook
-    // asks for it, ONE narrowly-scoped enriching question in the same call.
-    // Any failure or empty string just moves on; the flow never stalls.
-    const body = formPairs(spec, name, values, lang).map((p) => `${p.q}\n${p.a}`).join("\n\n");
-    if (spec.enrich) {
-      let mirrorText = "";
-      let question = "";
-      try {
-        const parsed = extractJson(await llm.complete({
-          tier: "small",
-          system: formVoiceSystem(pb, name, lang) + "\n\n" + enrichDuty(spec, name),
-          temperature: 0.2,
-          messages: [{ role: "user", content: body }],
-          jsonSchema: {
-            type: "object",
-            required: ["mirror", "question"],
-            properties: { mirror: { type: "string" }, question: { type: "string" } },
-          },
-        })) as { mirror?: string; question?: string };
-        mirrorText = (parsed.mirror ?? "").trim();
-        question = (parsed.question ?? "").trim();
-      } catch { /* the card speaks for itself */ }
-      if (mirrorText) { record("interviewer", mirrorText); io.say(mirrorText); }
-      if (question) {
-        // The question is recorded only WITH its answer — a crash between
-        // the two costs nothing on resume (the entity already stands).
-        io.say(question);
-        const enrichAns = await io.ask("you");
-        const t = enrichAns.trim();
-        if (t === "/quit") return "quit";
-        if (t === "/simulateAuthorize") return "simulate";
-        if (t && t !== "/skip") {
-          record("interviewer", question);
-          record("user", enrichAns);
-        }
-      }
-    } else {
-      try {
-        const comment = (await llm.complete({
-          tier: "small",
-          system: formVoiceSystem(pb, name, lang),
-          messages: [{ role: "user", content: body }],
-        })).trim();
-        if (comment) { record("interviewer", comment); io.say(comment); }
-      } catch { /* the card speaks for itself */ }
-    }
-    // No chip step: a submitted card IS the decision to move on. The frozen
-    // card takes its place in the chat and the next mention prompt follows.
-    return "ok";
-  };
-
-  const closeEarly = (r: "quit" | "simulate"): ElicitResult => {
-    if (r === "simulate") io.note("(simulated authorize — closing the node with an empty object)");
-    return { exchange, userWords: userWords(exchange), aborted: r === "quit", simulated: r === "simulate" };
-  };
-  if (pendingForm) {
-    const r = await captureEntity(pendingForm, true);
-    if (r !== "ok") return closeEarly(r);
-  }
-
-  let emptyStreak = 0;
-  let nudged = false;
-  // The step accepts min without protest; the single nudge fires only below
-  // it. Playbook copy wins over the engine's generic lines.
-  const minN = spec.min ?? spec.count;
-  const nudgeLine = loc(spec.fewer_prompt ?? "", spec.fewer_prompt_i18n, lang) || pick(FORM_COPY.fewer, lang);
-  const probeLine = loc(spec.probe_prompt ?? "", spec.probe_prompt_i18n, lang) || pick(FORM_COPY.probe, lang);
-  while (done.length < spec.count) {
-    let mention = pendingMention;
-    pendingMention = null;
-    if (mention === null) {
-      if (done.length > 0) {
-        const prompt = loc(spec.more_prompt, spec.more_prompt_i18n, lang);
-        // The floor may already hold this question — a resumed conversation
-        // ends on it, and the nudge asks it in its own words. Never twice.
-        const last = exchange[exchange.length - 1]?.text;
-        if (last !== prompt && last !== nudgeLine) {
-          record("interviewer", prompt);
-          io.say(prompt);
-        }
-      }
-      const answer = await io.ask("you");
-      const t = answer.trim();
-      if (t === "/quit") return { exchange, userWords: userWords(exchange), aborted: true };
-      if (t === "/simulateAuthorize") {
-        io.note("(simulated authorize — closing the node with an empty object)");
-        return { exchange, userWords: userWords(exchange), aborted: false, simulated: true };
-      }
-      if (t === "/skip") {
-        if (done.length === 0 && !userWords(exchange).trim()) {
-          io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
-          return { exchange, userWords: "", aborted: false, skipped: true };
-        }
-        io.note(lang?.code === "ru" ? "(идём дальше)" : "(moving on)");
-        break;
-      }
-      record("user", answer);
-      mention = answer;
-    }
-
-    let pulled: { names: string[]; parents: string[]; no_more: boolean };
-    try {
-      pulled = extractJson(await llm.complete({
-        tier: "small",
-        system: nameQuerySystem(spec),
-        temperature: 0,
-        messages: [{ role: "user", content: mention }],
-        jsonSchema: {
-          type: "object",
-          required: ["names", "parents", "no_more"],
-          properties: {
-            names: { type: "array", items: { type: "string" } },
-            parents: { type: "array", items: { type: "string" } },
-            no_more: { type: "boolean" },
-          },
-        },
-      })) as { names: string[]; parents: string[]; no_more: boolean };
-    } catch {
-      pulled = { names: [], parents: [], no_more: false };
-    }
-
-    for (const parent of (pulled.parents ?? []).slice(0, 2)) {
-      const line = pick(FORM_COPY.parent, lang)(parent);
-      record("interviewer", line);
-      io.say(line);
-    }
-    const fresh = (pulled.names ?? []).filter((n) => n.trim() && !done.includes(n));
-    if (fresh.length === 0 && (pulled.parents ?? []).length === 0) {
-      if (pulled.no_more && done.length > 0) {
-        // One gentle nudge toward the full set; a second "no one" is final —
-        // and stopping at min was never a protest-worthy choice at all.
-        if (!nudged && done.length < minN) {
-          nudged = true;
-          record("interviewer", nudgeLine);
-          io.say(nudgeLine);
-          continue;
-        }
-        break;
-      }
-      if (pulled.no_more) emptyStreak = 2; // said "no one" with nothing shared
-      if (++emptyStreak >= 3) {
-        io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
-        return { exchange, userWords: userWords(exchange), aborted: false, skipped: true };
-      }
-      record("interviewer", probeLine);
-      io.say(probeLine);
-      continue;
-    }
-    emptyStreak = 0;
-    for (const name of fresh.slice(0, spec.count - done.length)) {
-      const r = await captureEntity(name);
-      if (r !== "ok") return closeEarly(r);
-    }
-    // "Just Lincoln, that's it" — a name and a closing in the same breath;
-    // the same single nudge applies before accepting fewer than min.
-    if (pulled.no_more && done.length > 0) {
-      if (!nudged && done.length < minN) {
-        nudged = true;
-        record("interviewer", nudgeLine);
-        io.say(nudgeLine);
-        continue;
-      }
-      break;
-    }
-  }
-
-  if (done.length > 0 && spec.shared) {
-    const label = loc(spec.shared.label, spec.shared.label_i18n, lang);
-    record("interviewer", label);
-    const res = await io.form!({ title: "", fields: [{ id: spec.shared.id, label }] });
-    const v = (res.fields?.[spec.shared.id] ?? "").trim();
-    if (v) record("user", v);
-  }
-  return finish();
-}
-
 function nameQuerySystem(spec: FormSpec): string {
   const hint = spec.extract_hint?.trim()
     ?? "childhood role models — real people, relatives, teachers, fictional or cartoon characters, animal characters all count";
@@ -911,7 +616,7 @@ const SLOT_SUGGEST_SYSTEM =
   "Every headline MUST contain a verb — the action carries the meaning. Short, no analysis, drawn from the story's own events. " +
   'Return JSON only: {"headlines": ["...", "...", "..."]}';
 
-interface SlotStory { values: Record<string, string>; complete: boolean }
+interface SlotStory { title?: string; values: Record<string, string>; complete: boolean }
 
 async function runSlotsElicit(
   pb: Playbook,
@@ -928,7 +633,7 @@ async function runSlotsElicit(
     exchange.push({ speaker, text });
     if (exchange.some((e) => e.speaker === "user")) io.onTurn?.(exchange, 0);
   };
-  const say = (text: string): void => { record("interviewer", text); io.say(text); };
+  const say = (text: string, kind?: SayKind): void => { record("interviewer", text); io.say(text, kind); };
 
   const entityLabel = loc(spec.entity_label, spec.entity_label_i18n, lang);
   const morePrompt = loc(spec.more_prompt, spec.more_prompt_i18n, lang);
@@ -939,16 +644,24 @@ async function runSlotsElicit(
   const minN = spec.min ?? spec.count;
 
   const stories: SlotStory[] = [];
+  const stateOf = (n: number): CardState => ({
+    n,
+    count: spec.count,
+    heading: `${entityLabel} ${n}/${spec.count}`,
+    title: n <= stories.length ? stories[n - 1].title : undefined,
+    values: n <= stories.length ? { ...stories[n - 1].values } : {},
+    complete: n <= stories.length ? stories[n - 1].complete : false,
+    done: stories.filter((st) => st.complete).length,
+  });
   const pushState = (): void => {
     const i = stories.length - 1;
     if (i < 0) return;
-    io.cardState?.({
-      n: i + 1,
-      count: spec.count,
-      heading: `${entityLabel} ${i + 1}/${spec.count}`,
-      values: { ...stories[i].values },
-      complete: stories[i].complete,
-    });
+    io.cardState?.(stateOf(i + 1));
+  };
+  /** The wall: all frames stand from the first minute — told, filling, and
+   * waiting alike — so an unfilled frame reads as a choice, not a debt. */
+  const pushWall = (): void => {
+    for (let n = 1; n <= spec.count; n++) io.cardState?.(stateOf(n));
   };
 
   // ---- resume: the baked prompts are constants, so slot state is a pure
@@ -958,14 +671,19 @@ async function runSlotsElicit(
   // by the probe or the fewer-line); a headline followed by the verb nudge
   // was the verbless first try — the answer after the nudge is the one kept.
   const bodySlot = slots[0];
+  // For named nodes every slot has a baked prompt and entity boundaries are
+  // the first slot's ask; for story nodes the first slot's answer IS the
+  // opener/more/probe answer that classified as a story.
+  const firstAskId = spec.named ? "\u0000mention" : (bodySlot?.id ?? "body");
   const promptKind = (text: string): string => {
-    for (const s of slots.slice(1)) if (text === slotPrompt(s)) return s.id;
+    for (const sl of (spec.named ? slots : slots.slice(1))) if (text === slotPrompt(sl)) return sl.id;
     const last = slots[slots.length - 1];
     if (last && (text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang) || text.startsWith(suggestLead))) return last.id;
-    if (text === morePrompt || text === fewerPrompt || text === probePrompt || text.includes(stageOpening(anchor, lang))) return bodySlot?.id ?? "body";
+    if (text === morePrompt || text === fewerPrompt || text === probePrompt || text.includes(stageOpening(anchor, lang))) return firstAskId;
     return "";
   };
   if (exchange.length > 0) {
+    const mentions: string[] = [];
     let cur: SlotStory | null = null;
     let pending = "";
     for (let i = 0; i < exchange.length; i++) {
@@ -975,15 +693,29 @@ async function runSlotsElicit(
         if (k) pending = k;
         continue;
       }
-      if (!pending) continue;
-      if (pending === (bodySlot?.id ?? "body")) {
-        const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
-        if (nx && slots[1] && nx.text === slotPrompt(slots[1])) {
+      if (!pending) {
+        // The enriching answer follows a model-worded question no walker can
+        // match — but it is the only unprompted user turn in an enrich
+        // capture, and it belongs to the entity whose baked slots just closed.
+        if (spec.enrich && cur && slots.every((sl) => sl.id in cur!.values) && !("enrich" in cur.values)) {
+          cur.values.enrich = e.text;
+        }
+        continue;
+      }
+      const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
+      if (pending === firstAskId) {
+        if (spec.named) {
+          // A mention counts when the flow moved on to the first slot.
+          if (nx && slots[0] && nx.text === slotPrompt(slots[0])) {
+            mentions.push(e.text);
+            cur = { values: {}, complete: false };
+            stories.push(cur);
+          }
+        } else if (nx && slots[1] && nx.text === slotPrompt(slots[1])) {
           cur = { values: { [bodySlot.id]: e.text }, complete: false };
           stories.push(cur);
         }
       } else if (cur) {
-        const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
         const last = slots[slots.length - 1];
         const isNudged = pending === last?.id && nx
           && nx.text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang);
@@ -991,9 +723,41 @@ async function runSlotsElicit(
       }
       pending = "";
     }
-    for (const st of stories) st.complete = slots.every((s) => s.id in st.values);
-    for (let i = 0; i < stories.length; i++) {
-      io.cardState?.({ n: i + 1, count: spec.count, heading: `${entityLabel} ${i + 1}/${spec.count}`, values: { ...stories[i].values }, complete: stories[i].complete });
+    // Named entity boundary edge: a second entity's first slot follows the
+    // SAME mention (multi-name mention) — those entities appear when the
+    // first slot's prompt repeats with no mention between. Rebuild by
+    // counting first-slot prompts directly.
+    if (spec.named) {
+      const firstPrompt = slotPrompt(slots[0]);
+      const needed = exchange.filter((e2) => e2.speaker === "interviewer" && e2.text === firstPrompt).length;
+      while (stories.length < needed) stories.push({ values: {}, complete: false });
+      // Titles are model-pulled, not derivable from text alone: re-run the
+      // extraction over the stored mentions (temp 0, tiny, idempotent).
+      const titles: string[] = [];
+      for (const m of mentions) {
+        if (titles.length >= stories.length) break;
+        try {
+          const pulled = extractJson(await llm.complete({
+            tier: "small", system: nameQuerySystem(spec), temperature: 0,
+            messages: [{ role: "user", content: m }],
+            jsonSchema: {
+              type: "object",
+              required: ["names", "parents", "no_more"],
+              properties: {
+                names: { type: "array", items: { type: "string" } },
+                parents: { type: "array", items: { type: "string" } },
+                no_more: { type: "boolean" },
+              },
+            },
+          })) as { names?: string[] };
+          for (const nm of pulled.names ?? []) if (nm.trim()) titles.push(nm);
+        } catch { /* fall through to the label fallback */ }
+      }
+      stories.forEach((st, i2) => { st.title = titles[i2] ?? `${entityLabel} ${i2 + 1}`; });
+    }
+    for (const st of stories) {
+      st.complete = slots.every((sl) => sl.id in st.values)
+        && (!spec.enrich || !spec.named || "enrich" in st.values);
     }
   }
 
@@ -1006,6 +770,10 @@ async function runSlotsElicit(
     exchange.push({ speaker: "interviewer", text: opener });
     (io.sayAnchor ?? io.say)(opener);
   }
+  if (spec.wall) pushWall();
+  // Wall-off nodes still need their existing cards back after a resume —
+  // card state is ephemeral, so a reconnect re-pushes what stands.
+  else for (let n = 1; n <= stories.length; n++) io.cardState?.(stateOf(n));
 
   const askUser = async (): Promise<string | { cmd: "quit" | "simulate" | "skip" }> => {
     const answer = await io.ask("you");
@@ -1028,13 +796,93 @@ async function runSlotsElicit(
     catch { return {}; }
   };
 
+  // Named nodes may queue several titles from one mention ("Lincoln, Edison
+  // and Disney") — each still gets its own slot pass, one at a time.
+  const nameQueue: string[] = [];
+
+  /** The one prose moment per named entity: mirror (+ optional enrich Q/A). */
+  const mirrorEntity = async (cur: SlotStory): Promise<ElicitResult | null> => {
+    const name = cur.title!;
+    const body = slots
+      .map((sl) => ({ q: `${name} — ${slotPrompt(sl) || sl.id}`, a: cur.values[sl.id] ?? "" }))
+      .filter((pair) => pair.a)
+      .map((pair) => `${pair.q}\n${pair.a}`).join("\n\n");
+    if (spec.enrich) {
+      let mirrorText = "";
+      let question = "";
+      try {
+        const parsed = extractJson(await llm.complete({
+          tier: "small",
+          system: formVoiceSystem(pb, name, lang) + "\n\n" + enrichDuty(spec, name),
+          temperature: 0.2,
+          messages: [{ role: "user", content: body }],
+          jsonSchema: {
+            type: "object",
+            required: ["mirror", "question"],
+            properties: { mirror: { type: "string" }, question: { type: "string" } },
+          },
+        })) as { mirror?: string; question?: string };
+        mirrorText = (parsed.mirror ?? "").trim();
+        question = (parsed.question ?? "").trim();
+      } catch { /* the card speaks for itself */ }
+      if (mirrorText) { record("interviewer", mirrorText); io.say(mirrorText); }
+      if (question) {
+        io.say(question);
+        for (;;) {
+          const enrichAns = await io.ask("you");
+          const tq = enrichAns.trim();
+          if (tq === "/quit") return { exchange, userWords: userWords(exchange), aborted: true };
+          if (tq === "/simulateAuthorize") {
+            io.note("(simulated authorize — closing the node with an empty object)");
+            return { exchange, userWords: userWords(exchange), aborted: false, simulated: true };
+          }
+          if (tq === "/skip") { cur.values.enrich = ""; break; } // declined, like any slot
+          if (!tq) continue; // a valid question — a blank does not submit the card
+          record("interviewer", question);
+          record("user", enrichAns);
+          cur.values.enrich = enrichAns;
+          break;
+        }
+      } else cur.values.enrich = ""; // the model gave no question — never hold the card hostage
+      cur.complete = true;
+      if (spec.wall) pushWall(); else pushState();
+    } else {
+      try {
+        const comment = (await llm.complete({
+          tier: "small",
+          system: formVoiceSystem(pb, name, lang),
+          messages: [{ role: "user", content: body }],
+        })).trim();
+        if (comment) { record("interviewer", comment); io.say(comment); }
+      } catch { /* the card speaks for itself */ }
+    }
+    return null;
+  };
+
   let fewerNudged = false;
   let emptyStreak = 0;
-  outer: while (stories.length < spec.count) {
+  let noMoreQueued = false; // "and Nat Geo — that's all": close after the queue drains
+  // Run while there is room for another entity OR the latest one still has
+  // unfilled slots — an entity created at the count must still be asked.
+  outer: while (stories.length < spec.count
+    || (stories.length > 0 && !stories[stories.length - 1].complete)) {
     // The current story: resume may leave one mid-slot.
     let cur = stories[stories.length - 1];
     if (!cur || cur.complete) {
-      // ---- body slot: told in chat, classified, stored verbatim.
+      if (spec.named && nameQueue.length > 0) {
+        cur = { title: nameQueue.shift()!, values: {}, complete: false };
+        stories.push(cur);
+        if (spec.wall) pushWall(); else pushState();
+        continue;
+      }
+      if (spec.named && noMoreQueued) {
+        noMoreQueued = false;
+        if (stories.length >= minN || fewerNudged) break outer;
+        fewerNudged = true;
+        say(fewerPrompt); // one nudge; whatever comes next decides
+      }
+      // ---- the entity opens in chat: a mention names it (named nodes), or
+      // the story itself arrives and is classified (story nodes).
       if (stories.length > 0 && exchange[exchange.length - 1]?.text !== morePrompt
         && exchange[exchange.length - 1]?.text !== fewerPrompt) {
         say(morePrompt);
@@ -1052,6 +900,48 @@ async function runSlotsElicit(
           break outer;
         }
         record("user", a);
+        if (spec.named) {
+          let pulled: { names?: string[]; parents?: string[]; no_more?: boolean };
+          try {
+            pulled = extractJson(await llm.complete({
+              tier: "small", system: nameQuerySystem(spec), temperature: 0,
+              messages: [{ role: "user", content: a }],
+              jsonSchema: {
+                type: "object",
+                required: ["names", "parents", "no_more"],
+                properties: {
+                  names: { type: "array", items: { type: "string" } },
+                  parents: { type: "array", items: { type: "string" } },
+                  no_more: { type: "boolean" },
+                },
+              },
+            })) as { names?: string[]; parents?: string[]; no_more?: boolean };
+          } catch { pulled = {}; }
+          for (const parent of (pulled.parents ?? []).slice(0, 2)) {
+            const line = pick(FORM_COPY.parent, lang)(parent);
+            record("interviewer", line);
+            io.say(line);
+          }
+          const known = stories.map((st) => st.title);
+          const fresh = (pulled.names ?? []).filter((nm) => nm.trim() && !known.includes(nm) && !nameQueue.includes(nm));
+          if (fresh.length > 0) {
+            emptyStreak = 0;
+            nameQueue.push(...fresh.slice(0, spec.count - stories.length));
+            if (pulled.no_more === true) noMoreQueued = true; // "just him, that's it"
+            break;
+          }
+          if (pulled.no_more === true && stories.length > 0) {
+            if (!fewerNudged && stories.length < minN) { fewerNudged = true; say(fewerPrompt); continue; }
+            break outer;
+          }
+          if (pulled.no_more === true) emptyStreak = 2;
+          if (++emptyStreak >= 3) {
+            io.note(lang?.code === "ru" ? "(шаг пропущен — ничего не рассказано)" : "(skipped — nothing was shared for this step)");
+            return { exchange, userWords: userWords(exchange), aborted: false, skipped: true };
+          }
+          say(probePrompt);
+          continue;
+        }
         const p = await extractSafe({
           tier: "small", system: SLOT_STORY_SYSTEM, temperature: 0,
           messages: [{ role: "user", content: a }],
@@ -1080,7 +970,7 @@ async function runSlotsElicit(
     }
 
     // ---- remaining slots of the current story, in order.
-    for (const s of slots.slice(1)) {
+    for (const s of (spec.named ? slots : slots.slice(1))) {
       if (s.id in cur.values) continue;
       if (exchange[exchange.length - 1]?.text !== slotPrompt(s)) say(slotPrompt(s));
       if (s.kind === "headline") {
@@ -1108,12 +998,12 @@ async function runSlotsElicit(
               jsonSchema: { type: "object", required: ["headlines"], properties: { headlines: { type: "array", minItems: 3, maxItems: 3, items: { type: "string" } } } },
             });
             const list = Array.isArray(sug.headlines) ? sug.headlines as string[] : [];
-            if (list.length) { say(`${suggestLead} ${list.join(" · ")}`); continue; }
+            if (list.length) { say(`${suggestLead} ${list.join(" · ")}`, "suggestions"); continue; }
           }
           if (v.has_verb === false && v.blank !== true && !nudged && s.verb_nudge) {
             // One-shot and advisory: the next answer stands, verb or not.
             nudged = true;
-            say(loc(s.verb_nudge, s.verb_nudge_i18n, lang));
+            say(loc(s.verb_nudge, s.verb_nudge_i18n, lang), "nudge");
             continue;
           }
           cur.values[s.id] = a;
@@ -1132,8 +1022,31 @@ async function runSlotsElicit(
       }
       pushState();
     }
-    cur.complete = slots.every((sl) => sl.id in cur!.values);
-    pushState();
+    // An enrich playbook holds the card open: the enriching follow-up is a
+    // real question of the capture, and the card is not submitted without
+    // it — completion moves into mirrorEntity, after its answer.
+    const defer = Boolean(spec.enrich && spec.named && cur.title);
+    cur.complete = slots.every((sl) => sl.id in cur!.values) && !defer;
+    if (spec.wall) pushWall(); else pushState();
+
+    // Named entities close with the one prose moment: a warm mirror of the
+    // entity's words — and, where the playbook asks, the enriching question.
+    if (spec.named && cur.title) {
+      const r = await mirrorEntity(cur);
+      if (r) return r;
+    }
+  }
+
+  if (stories.length > 0 && spec.shared) {
+    const label = loc(spec.shared.label, spec.shared.label_i18n, lang);
+    if (exchange[exchange.length - 1]?.text !== label) say(label);
+    const a = await askUser();
+    if (typeof a !== "string") {
+      const r = finishCmd(a.cmd);
+      if (r) return r; // /skip just closes without the shared line
+    } else {
+      record("user", a);
+    }
   }
 
   return { exchange, userWords: userWords(exchange), aborted: false, skipped: stories.length === 0 };
@@ -1240,7 +1153,18 @@ async function runInduceStep(
       maxTokens: INDUCE_MAX_TOKENS,
       temperature: step.temperature,
     });
-    return extractJson(raw) as Record<string, unknown>;
+    const parsed = extractJson(raw);
+    // Schema-guided repair: a small model sometimes answers with the bare
+    // ARRAY of a step whose schema is an object holding one array property
+    // (salience's repeated_traits, famously). Spread later, an array becomes
+    // numeric keys and its sibling fields silently vanish — so when the
+    // shape allows exactly one reading, nest it where the schema says.
+    if (Array.isArray(parsed)) {
+      const props = (step.output_schema as { properties?: Record<string, { type?: unknown }> }).properties ?? {};
+      const arrayProps = Object.entries(props).filter(([, v]) => v?.type === "array").map(([k]) => k);
+      if (arrayProps.length === 1) return { [arrayProps[0]]: parsed };
+    }
+    return parsed as Record<string, unknown>;
   };
 
   let result = await attempt("");

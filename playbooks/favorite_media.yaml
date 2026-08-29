@@ -40,10 +40,13 @@ elicit:
     - Never suggest what might attract the user to something — the attraction
       must be stated in their words.
     - Do not interpret or classify anything during the conversation; collect only.
-  # Atomic capture (CC_FORM_CAPTURE=1 on a card-capable surface): one favorite
-  # at a time — named in chat, one card for what attracts them to it. The
-  # stages below remain the classic interview and the definition of the step.
+  # Atomic capture, slots mode: one favorite at a time, named in chat, one
+  # baked question — the catalog card fills itself, all frames on the wall
+  # from the first minute. The stages below remain the classic interview.
   form:
+    mode: slots
+    named: true
+    wall: true
     entity_label: Favorite
     entity_label_i18n:
       ru: Фаворит
@@ -65,15 +68,14 @@ elicit:
     fewer_prompt_i18n:
       ru: Двух фаворитов достаточно — третий поможет, если вспомнится. Есть ещё
         что-то, к чему ты возвращаешься? Если нет — пойдём дальше.
-    fields:
+    wait_note: Two favorites are enough.
+    wait_note_i18n:
+      ru: Двух фаворитов достаточно.
+    slots:
       - id: attractions
-        label: What do you like about it? What attracts you to it?
-        label_i18n:
+        prompt: What do you like about it? What attracts you to it?
+        prompt_i18n:
           ru: Что тебе в этом нравится? Что притягивает?
-    # One enriching follow-up per favorite, after its card — the book's own
-    # follow-ups, scoped as a three-case choice so the smallest models can
-    # carry it. The answer lands in the transcript next to its question and
-    # the extract step sweeps it into that favorite's attractions.
     enrich:
       instructions: >-
         Pick the ONE case that fits and ask its question: (1) the favorite

@@ -77,6 +77,16 @@ export interface FormSpec {
   mode?: "slots";
   /** Slots-mode question sequence (used instead of `fields`). */
   slots?: SlotSpec[];
+  /** Named entities: a mention names each one (extraction pulls the name)
+   * before its slots are asked. Unset for story-shaped nodes. */
+  named?: boolean;
+  /** The wall: all frames stand from the session's first minute. Off for the
+   * most personal node — its frames appear as stories do. */
+  wall?: boolean;
+  /** Italic reassurance on a waiting frame once enough is gathered
+   * ("Two stories is a fine harvest."). */
+  wait_note?: string;
+  wait_note_i18n?: Record<string, string>;
   /** What one entity is called in the card header (e.g. "Model"). */
   entity_label: string;
   entity_label_i18n?: Record<string, string>;
@@ -95,7 +105,8 @@ export interface FormSpec {
   /** The single nudge when the user stops below min (fallback: engine's). */
   fewer_prompt?: string;
   fewer_prompt_i18n?: Record<string, string>;
-  fields: FormFieldSpec[];
+  /** Legacy mention-mode field list — kept for old specs; slots supersede. */
+  fields?: FormFieldSpec[];
   /** One enriching follow-up per entity, asked in chat after its card. The
    * instructions are a narrow closed-choice contract (case 1/2/3 → one short
    * question) so the smallest models carry it reliably. */

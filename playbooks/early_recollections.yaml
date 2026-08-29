@@ -157,7 +157,10 @@ induce:
       task: >
         Structure the recollections in the order told — the three asked for,
         plus any extra story the user offered and asked to keep. For each: the
-        feeling, the approved headline, and the headline's main verb. Feelings
+        full story, the feeling, the approved headline, and the headline's
+        main verb. The story is the user's own telling, copied verbatim from
+        the transcript message where they told it — never trimmed, never
+        paraphrased, never merged with the interviewer's words. Feelings
         and headlines come only from the transcript: the feeling must be one
         the user actually named (null when none was named — never substitute a
         scene phrase or a thought), and the headline must be wording the user
@@ -175,9 +178,15 @@ induce:
             maxItems: 5
             items:
               type: object
-              required: [order, scene_phrases, feeling, headline, headline_verb]
+              required: [order, story, scene_phrases, feeling, headline, headline_verb]
               properties:
                 order: { type: integer }
+                story:
+                  type: [string, "null"]
+                  x-verbatim: true
+                  description: The user's own telling, verbatim from the
+                    message where they told it. Null only in records made
+                    before this field existed.
                 scene_phrases:
                   type: array
                   minItems: 1

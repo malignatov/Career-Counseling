@@ -561,8 +561,9 @@
       const r = J.stage.getBoundingClientRect();
       J.mx = e.clientX - r.left;
       J.my = e.clientY - r.top;
+      orbHover();
     });
-    J.stage.addEventListener("mouseleave", () => { J.mx = undefined; });
+    J.stage.addEventListener("mouseleave", () => { J.mx = undefined; orbHover(); });
 
     // Inline session shell wiring.
     const inp = q7(".br7-input");
@@ -574,6 +575,9 @@
       L.draft = inp.value; // persist the in-progress draft across re-renders
       saveDraft(inp.value); // …and across leaving the session entirely
     });
+    // Fonts change metrics: re-run sizing once the faces are truly loaded,
+    // so a dictated draft is never measured against the fallback font.
+    document.fonts?.ready?.then?.(() => autosize());
     q7(".br7-mic").addEventListener("click", () => {
       if (!L.open) return;
       const v = L.ctx.voice;
@@ -1099,10 +1103,21 @@
       const anchor = anchorFor(J.focus);
       const live = strip.querySelector(".br-live");
       const lg = live && (live.__g || (live.__g = live.getContext("2d")));
+      const orbOn = J.sess && L.open && !!L.orb;
       if (lg) {
         lg.setTransform(DPR, 0, 0, DPR, 0, 0);
-        if (live.__drawn || j >= 0 || J.sat) lg.clearRect(0, 0, 900, 1760);
-        live.__drawn = j >= 0 || !!J.sat;
+        if (live.__drawn || j >= 0 || J.sat || orbOn) lg.clearRect(0, 0, 900, 1760);
+        live.__drawn = j >= 0 || !!J.sat || orbOn;
+      }
+      // A session on a node that is NOT the waking one still orbits: the
+      // satellite system draws around its static center (the DOM sphere
+      // beneath, no sway — the block's follow eases home to zero).
+      if (orbOn && L.idx !== j && lg) {
+        const ony = nodeYf(L.idx);
+        const onx = withGrav(baseX(L.idx, ony), ony, anchor);
+        orbStep(ts, 0);
+        orbDrawBack(lg, ts, onx, ony);
+        orbDrawFront(lg, ts, onx, ony);
       }
       if (j < 0) {
         drawWait(lg, ts, anchor.nx, anchor.py);
@@ -1146,7 +1161,7 @@
         && (J.my - (ny + sy)) > -105 && (J.my - (ny + sy)) < 140;
       J.hovOn = hov; // canvas state only — hover writes nothing to the DOM
       J.hovK += ((hov ? 1.09 : 1) - J.hovK) * 0.15;
-      J.spin += dt * (hov ? 0.0016 : 0.00042);
+      J.spin += dt * (hov ? 0.0016 : 0.00042) * (J.sess && L.orb ? L.orb.spinMul : 1);
       if (lg && !(J.merge && J.merge.j === j)) {
         // The waking ensemble — growth, pulse, glow, ping, wire — painted at
         // the live position. The DOM carries none of it (cursor-war rule).
@@ -1186,6 +1201,12 @@
             lg.globalAlpha = dim;
           }
         }
+        // satellites ride between the aura and the sphere: state advances
+        // here (once per frame), the back arc draws under the wireframe.
+        if (isCur && L.orb) { orbStep(ts, amp); orbDrawBack(lg, ts, cx0, ny); }
+        // the node steps back while the review cards are out — full ink
+        // returns as they fold to dots (handoff 5)
+        if (isCur && L.orb?.rev) lg.globalAlpha = dim * orbRevSphereA();
         lg.save();
         lg.translate(cx0, ny);
         lg.scale(sc, sc);
@@ -1204,17 +1225,37 @@
       // RENDERED position (withGrav — anchorFor's raw base misses by the
       // gravity offset, which is where off-center rings came from).
       // The waking node's words ride its sway in either state.
-      drawWake(lg, ts, nx0 + amp, ny, dim);
+      drawWake(lg, ts, nx0 + amp, ny, dim * (isCur ? orbRevNameA() : 1));
       if (j === J.focus) {
         drawWait(lg, ts, nx0 + amp, ny);
       } else {
         const fny = nodeYf(J.focus);
         drawWait(lg, ts, withGrav(baseX(J.focus, fny), fny, anchor), fny);
       }
+      // satellite front arc, names, leader, condense dot — over the rings
+      if (isCur && L.orb && lg) orbDrawFront(lg, ts, nx0 + amp, ny);
       renderKnots(strip, j, anchor, amp, pts, lg);
     };
     J.loop = loop;
     J.raf = requestAnimationFrame(loop);
+  }
+
+  /* Card-bound knot geometry (handoff states 16/20): the knot hangs on the
+   * thread level with its card (cardTop+32 in the mock), and the leader runs
+   * to the card's string-side edge — angle free, runtime-measured, so it
+   * rides oscillation and scroll for free. Cards hung left of the string
+   * take their right edge; chat-column cards take their left. */
+  function newsKnotGeom(el, ctmInv, ptsArr, anchor) {
+    const r = el.getBoundingClientRect();
+    const ayv = r.top + Math.min(32, r.height / 2);
+    const pR = new DOMPoint(r.right, ayv).matrixTransform(ctmInv);
+    const pL = new DOMPoint(r.left, ayv).matrixTransform(ctmInv);
+    const ky = Math.max(pR.y, nodeYf(L.idx) + 56);
+    const kxv = qxAt(ptsArr, ky);
+    const kx = kxv == null ? withGrav(baseX(L.idx, ky), ky, anchor) : kxv;
+    const left = pR.x < kx;
+    return { kx, ky, ax: left ? pR.x : pL.x, ay: pR.y, left,
+      lead: r.bottom > 40 && r.top < window.innerHeight - 8 };
   }
 
   /* Session knots sit exactly on the rendered string (qxAt over the same
@@ -1234,10 +1275,38 @@
     if (riding && lg) {
       if (kg.__kn !== "") { kg.__kn = ""; kg.innerHTML = ""; } // svg hands over once
       const acc = (J.paint && J.paint.acc) || null;
-      for (const [ky, big] of L.knots) {
+      const pig = getComputedStyle(J.stage).getPropertyValue("--pig").trim() || "#2A5E14";
+      // Cards live in viewport space; knots in the strip's camera space —
+      // the svg's CTM inverse is the one honest bridge between them.
+      const ctmInv = kg.ownerSVGElement?.getScreenCTM()?.inverse();
+      for (let i = 0; i < L.knots.length; i++) {
+        const [ky, big, kind] = L.knots[i];
         const kxv = qxAt(pts, ky);
         const bell = Math.exp(-Math.pow((ky - sNy) / 170, 2));
         const kx = kxv == null ? withGrav(baseX(L.idx, ky), ky, anchor) + amp * bell : kxv;
+        if (kind) {
+          const nk = Object.keys(L.newsKnots).find((k) => L.newsKnots[k] === i);
+          const elk = nk != null ? L.newsEls[nk] : null;
+          if (!elk || !elk.isConnected || !ctmInv) continue;
+          const g = newsKnotGeom(elk, ctmInv, pts, anchor);
+          lg.strokeStyle = pig;
+          lg.fillStyle = pig;
+          lg.lineWidth = 1.5;
+          lg.beginPath(); lg.arc(g.kx, g.ky, 4.5, 0, 7);
+          if (kind === "ring") { lg.stroke(); } else { lg.fill(); }
+          if (g.lead) {
+            lg.globalAlpha = 0.5;
+            lg.lineWidth = 1;
+            lg.setLineDash([1.5, 4]);
+            lg.beginPath();
+            lg.moveTo(g.kx + (g.left ? -6 : 6), g.ky);
+            lg.lineTo(g.ax, g.ay);
+            lg.stroke();
+            lg.setLineDash([]);
+            lg.globalAlpha = 1;
+          }
+          continue;
+        }
         lg.fillStyle = pcss(acc);
         lg.strokeStyle = pcss(acc);
         lg.beginPath(); lg.arc(kx, ky, big ? 6 : 3.6, 0, 7); lg.fill();
@@ -1249,9 +1318,24 @@
       return;
     }
     let kn = "";
-    for (const [ky, big] of L.knots) {
+    const ctmInv2 = kg.ownerSVGElement?.getScreenCTM()?.inverse();
+    for (let i = 0; i < L.knots.length; i++) {
+      const [ky, big, kind] = L.knots[i];
       const kxv = qxAt(pts, ky);
       const kx = (kxv == null ? withGrav(baseX(L.idx, ky), ky, anchor) : kxv).toFixed(1);
+      if (kind) {
+        const nk0 = Object.keys(L.newsKnots).find((k) => L.newsKnots[k] === i);
+        const elk0 = nk0 != null ? L.newsEls[nk0] : null;
+        if (!elk0 || !elk0.isConnected || !ctmInv2) continue;
+        const g = newsKnotGeom(elk0, ctmInv2, pts, anchor);
+        kn += kind === "ring"
+          ? `<circle cx="${g.kx.toFixed(1)}" cy="${g.ky.toFixed(1)}" r="4.5" fill="none" stroke="var(--pig)" stroke-width="1.5"></circle>`
+          : `<circle cx="${g.kx.toFixed(1)}" cy="${g.ky.toFixed(1)}" r="4.5" fill="var(--pig)"></circle>`;
+        if (g.lead) {
+          kn += `<line x1="${(g.kx + (g.left ? -6 : 6)).toFixed(1)}" y1="${g.ky.toFixed(1)}" x2="${g.ax.toFixed(1)}" y2="${g.ay.toFixed(1)}" stroke="var(--pig)" stroke-opacity=".5" stroke-dasharray="1.5 4"></line>`;
+        }
+        continue;
+      }
       kn += big
         ? `<circle cx="${kx}" cy="${ky}" r="6" fill="var(--acc)"></circle><circle cx="${kx}" cy="${ky}" r="12" fill="none" stroke="var(--acc)" stroke-opacity=".4"></circle>`
         : `<circle cx="${kx}" cy="${ky}" r="3.6" fill="var(--acc)"></circle><circle cx="${kx}" cy="${ky}" r="8" fill="none" stroke="var(--acc)" stroke-opacity=".3"></circle>`;
@@ -1680,6 +1764,1316 @@
     document.fonts?.ready?.then(() => { box.scrollTop = box.scrollHeight; }).catch(() => {});
   }
 
+  /* Any authorized-presentation card in the session column DOCKS to the
+   * node's string: a filled pigment knot on the thread, a dotted leader to
+   * the card's edge. Knots are strictly card-bound — a knot whose card left
+   * the DOM draws nothing, so re-renders never leave orphans. */
+  function dockCard(el, ring = false) {
+    // Satellite nodes carry their record as the constellation — review and
+    // replay cards there take no thread knots and no leaders.
+    if (!el || ORB_NODES.has(L.node?.id)) return;
+    L.newsKnots ??= {};
+    L.newsEls ??= {};
+    const key = "d" + (++L.dockN || (L.dockN = 1));
+    const nn = ++L.knotN;
+    L.newsEls[key] = el;
+    L.newsKnots[key] = L.knots.length;
+    L.knots.push([NY(L.idx) + 52 + nn * 46, false, ring ? "ring" : "pig"]);
+  }
+
+  /** Dock every clipping / gallery label / catalog card inside a container. */
+  function dockCardsIn(root) {
+    if (!root) return;
+    for (const el of root.querySelectorAll(".br7-news-clip, .br7-gal, .br7-cat")) dockCard(el);
+  }
+
+  /* ── the string wall (handoff 3, states 16/20): live capture cards hang
+   * LEFT of the node's thread — knot on the string, ~55px dotted leader to
+   * the card's string-side edge, cards cascading with the thread's drift,
+   * 32px stack gap, first card ~80px under the sphere's chin. The chat stays
+   * untouched on the right. Knots and leaders are strip-drawn from the rows'
+   * live rects, so they ride the thread's oscillation (and the layer's
+   * scroll) for free. Narrow viewports fall back to the chat column. */
+  function stripCTM() {
+    return J.strip?.querySelector("[data-knots]")?.ownerSVGElement?.getScreenCTM() ?? null;
+  }
+  /** The thread's viewport x at a viewport y (static curve — the cascade
+   * follows the drift, never the live oscillation). */
+  function threadViewX(yv, ctm) {
+    const yc = new DOMPoint(0, yv).matrixTransform(ctm.inverse()).y;
+    const xc = withGrav(baseX(L.idx, yc), yc, anchorFor(J.focus));
+    return new DOMPoint(xc, yc).matrixTransform(ctm).x;
+  }
+  function hangRoom(ctm) {
+    const ny = nodeYf(L.idx);
+    const nv = new DOMPoint(withGrav(baseX(L.idx, ny), ny, anchorFor(J.focus)), ny).matrixTransform(ctm);
+    return { nodeV: nv, width: Math.min(548, nv.x - 86) };
+  }
+  function hangHost() {
+    if (!L.open) return null;
+    const ctm = stripCTM();
+    if (!ctm) return null;
+    if (hangRoom(ctm).width < 300) return null; // no stage room — chat carries the cards
+    if (!L.hangs || !L.hangs.isConnected) {
+      L.hangs = document.createElement("div");
+      L.hangs.className = "br7-hangs is-on";
+      J.stage.appendChild(L.hangs);
+    }
+    return L.hangs;
+  }
+  function layoutHangs() {
+    const host = L.hangs;
+    if (!host || !host.isConnected) return;
+    const ctm = stripCTM();
+    if (!ctm) return;
+    const srect = host.getBoundingClientRect();
+    const rows = [...host.children].sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n));
+    const room = hangRoom(ctm);
+    // Mock start: ~80px under the sphere's chin — but a tall stack rises to
+    // keep its foot above the fold when it can (scrolling is the last resort).
+    const stack = rows.reduce((s, r) => s + r.offsetHeight + 32, -32);
+    let yv = Math.max(96, Math.min(room.nodeV.y + 132, window.innerHeight - stack - 24));
+    let maxTx = 0;
+    for (const row of rows) {
+      const tx = threadViewX(yv + 32, ctm);
+      maxTx = Math.max(maxTx, tx);
+      const w = Math.max(240, Math.min(548, tx - 86));
+      row.style.width = w + "px";
+      row.style.left = (tx - 62 - w - srect.left) + "px";
+      row.style.top = (yv - srect.top) + "px";
+      yv += row.offsetHeight + 32;
+    }
+    // The layer spans only the card region, so the stage right of the thread
+    // keeps its own pointer life even when the stack has to scroll.
+    host.style.width = Math.max(0, maxTx + 8 - srect.left) + "px";
+    host.classList.toggle("is-scroll", yv - srect.top > host.clientHeight + 4);
+  }
+  /** Threshold crossings move the standing cards between stage and chat —
+   * card state only re-pushes on engine events, never on resize. */
+  function rehomeCards() {
+    if (!L.open) return;
+    const box = q7(".br7-msgs");
+    const host = hangHost();
+    if (host) {
+      for (const d of box ? [...box.querySelectorAll("[data-card-n]")] : []) {
+        const row = hangRowFor(host, d.dataset.cardN);
+        row.replaceChildren(d);
+      }
+      layoutHangs();
+    } else if (L.hangs) {
+      const cards = [...L.hangs.children]
+        .sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n))
+        .map((r) => r.firstElementChild).filter(Boolean);
+      if (box) for (const d of cards) box.appendChild(d);
+      L.hangs.remove();
+      L.hangs = null;
+      if (box) pinBottom(box);
+    }
+  }
+  function hangRowFor(host, n) {
+    let row = host.querySelector(`.br7-hangrow[data-n="${n}"]`);
+    if (!row) {
+      row = document.createElement("div");
+      row.className = "br7-hangrow";
+      row.dataset.n = String(n);
+      host.appendChild(row);
+    }
+    return row;
+  }
+  window.addEventListener("resize", () => { rehomeCards(); layoutHangs(); orbBlockPlace(); orbRevSizeCv(); });
+
+  /* ── satellites (handoff 4): named-node capture as orbit. Each kept answer
+   * gathers as FRAMELESS text beside the node (paper-halo, breathing with the
+   * sway), then collapses to a dot — center of mass at 38% height, pure
+   * scale, the dot condensing late — and flies to the freest of three 120°
+   * slots. The orbit line is earned (fades in only once a dot circles);
+   * names ride the lower arc; hover inspects; thinking speeds the spin ×2.6;
+   * authorization arms only when every dot is on orbit, then the whole
+   * system falls inward and the node absorbs it. Pigment only then. */
+  const ORB_NODES = new Set(["role_models", "favorite_media"]);
+  const ORB_SLOTS = [0, 2.094, 4.189];
+  const ORB_R = 138; // shrunk from the mock's 158 so lower-arc names clear the chat
+  function orbEnsure() {
+    if (!L.orb) {
+      L.orb = { sats: {}, recs: {}, rects: {}, base: 0, orbK: 1, orbA: 0,
+        orbMul: 1, spinMul: 1, dim: 1, hover: 0, collapse: null, auth: false,
+        authT: 0, nameUp: false, nameP: 0, block: null, blockEl: null,
+        blockF: 0, blockStage: null, nodeStage: null, dockC: null, dockT: 0 };
+      orbBlockPlace();
+    }
+    return L.orb;
+  }
+  function orbOffX() { return (J.stage.clientWidth - 900) / 2 + (J.sess ? J.sx : 0); }
+  function orbBlockPlace(fresh) {
+    const o = L.orb;
+    if (!o || !J.stage) return;
+    const ny = nodeYf(L.idx);
+    const nx = withGrav(baseX(L.idx, ny), ny, anchorFor(J.focus));
+    o.nodeStage = { x: nx + orbOffX(), y: ny + stripY() };
+    orbBlockPos(fresh);
+  }
+  /* The growing card hugs the node: a bare name sits really close, and each
+   * landed detail widens the block and eases it left — the growing mass
+   * keeps its distance while the near edge makes room (Michael's spacing
+   * ruling). Content-fit width, right-edge anchored. */
+  function orbBlockPos(fresh) {
+    const o = L.orb;
+    if (!o || !o.blockEl || !o.nodeStage) return;
+    const hasDetails = Boolean(o.blockEl.querySelector(".br7-sat-line, .br7-sat-foot"));
+    const w = o.blockEl.offsetWidth || 300;
+    o.blockW = w;
+    const gap = hasDetails ? 150 : 96;
+    // The card sits BELOW the node's equator, in the space the message dots
+    // vacated — clear of the risen name and the orbit's upper arc. The left
+    // clamp keeps a sway margin: the ±26 follow must never carry the block
+    // past the window edge (Michael's clipped MODEL 3/3).
+    o.blockStage = { x: Math.max(34, o.nodeStage.x - gap - w), y: Math.max(90, o.nodeStage.y + 28) };
+    if (fresh) o.blockEl.style.transition = "none";
+    o.blockEl.style.left = o.blockStage.x + "px";
+    o.blockEl.style.top = o.blockStage.y + "px";
+    if (fresh) { void o.blockEl.offsetWidth; o.blockEl.style.transition = ""; }
+  }
+  /* One block for whichever entity is live (or hovered): eyebrow, name in
+   * the display face, one italic line per stored answer — no card perimeter;
+   * the record is words. */
+  function orbBlockRender(n, stage) {
+    const o = orbEnsure();
+    const t = L.ctx.t;
+    const esc = L.ctx.esc;
+    const rec = o.recs[n];
+    if (!rec) return;
+    let created = false;
+    if (!o.blockEl || !o.blockEl.isConnected) {
+      o.blockEl = document.createElement("div");
+      o.blockEl.className = "br7-satcap";
+      J.stage.appendChild(o.blockEl);
+      created = true;
+    }
+    const LBL = { same: "rm_similarities", different: "rm_differences" };
+    const lines = Object.entries(rec.values)
+      .filter(([, v]) => String(v ?? "").trim())
+      .map(([k, v]) => LBL[k]
+        ? `<div class="br7-sat-line"><b>${esc(t(LBL[k]))}</b>${esc(String(v))}</div>`
+        : `<div class="br7-sat-line">— ${esc(String(v))}</div>`)
+      .join("");
+    const circ = stage === "hover" ? ` · ${esc(t("sat_circling"))}` : "";
+    const foot = stage === "kept" || stage === "hover"
+      ? `<div class="br7-sat-foot">✓ ${esc(t("models_heading_soft"))}</div>` : "";
+    o.blockEl.innerHTML = `<div class="br7-satcap-in">`
+      + `<div class="br7-sat-eyebrow">${esc(rec.heading)}${circ}</div>`
+      + (rec.title ? `<div class="br7-sat-name">${esc(rec.title)}</div>` : "")
+      + lines + foot + `</div>`;
+    o.blockEl.style.transition = "";
+    o.blockEl.style.transform = `translate(${o.blockF.toFixed(1)}px,0)`;
+    o.blockEl.style.transformOrigin = "";
+    o.block = { n, stage };
+    if (created) orbBlockPlace(true);
+    else orbBlockPos();
+  }
+  function orbBlockClear() {
+    const o = L.orb;
+    if (!o) return;
+    o.block = null;
+    if (o.blockEl) { o.blockEl.remove(); o.blockEl = null; }
+  }
+  function orbCardState(state) {
+    const o = orbEnsure();
+    const started = Boolean((state.title ?? "").trim()
+      || Object.values(state.values || {}).some((v) => String(v ?? "").trim()));
+    if (!started) return; // no dot, no frame — nothing until words are kept
+    o.recs[state.n] = { title: state.title || "", values: { ...state.values }, heading: state.heading };
+    if (state.complete) {
+      if (o.sats[state.n]) return; // frozen means frozen once — re-pushes are silent
+      if (o.block && o.block.n === state.n && o.block.stage !== "hover" && o.blockEl) {
+        orbBlockRender(state.n, "kept");
+        L.timers.push(setTimeout(() => orbDock(state.n), 950));
+      } else {
+        orbLaunch(state.n, true); // resume: straight to orbit, no ceremony
+      }
+      return;
+    }
+    // The node name steps aside for the entity's. When the session node is
+    // not the waking one its name is a DOM label — the glide is a one-shot
+    // CSS transition instead of the canvas blend.
+    orbNameAside();
+    orbBlockRender(state.n, "fill");
+  }
+  function orbNameHome() {
+    if (J.stage) delete J.stage.dataset.orbup;
+  }
+  function orbDock(n) {
+    const o = L.orb;
+    if (!o) return;
+    if (!o.blockEl || !o.block || o.block.n !== n) return orbLaunch(n, true);
+    const h = o.blockEl.offsetHeight || 150;
+    const w = o.blockW || o.blockEl.offsetWidth || 300;
+    // center of mass sits above the geometric middle — the serif name is heavy
+    o.dockC = [o.blockStage.x + w / 2 + o.blockF - orbOffX(), o.blockStage.y + h * 0.38 - stripY()];
+    o.dockT = performance.now();
+    o.block.stage = "dock";
+    o.blockEl.style.transformOrigin = `${(w / 2).toFixed(1)}px ${(h * 0.38).toFixed(1)}px`;
+    o.blockEl.style.transition = "transform .42s cubic-bezier(.55,0,.8,.35)";
+    o.blockEl.style.transform = `translate(${o.blockF.toFixed(1)}px,0) scale(.012)`;
+    L.timers.push(setTimeout(() => orbLaunch(n, false), 420));
+  }
+  function orbLaunch(n, silent) {
+    const o = orbEnsure();
+    if (o.sats[n]) return;
+    const claimed = Object.values(o.sats).map((s) => s.slot);
+    const open = ORB_SLOTS.filter((s) => !claimed.includes(s));
+    let slot = open[0] ?? 0, bd = 1e9;
+    for (const s of open) { // the freest slot: nearest to π from the node's far side
+      const a = ((o.base + s) % 6.283 + 6.283) % 6.283;
+      const d = Math.min(Math.abs(a - Math.PI), 6.283 - Math.abs(a - Math.PI));
+      if (d < bd) { bd = d; slot = s; }
+    }
+    const fly = !silent && !REDUCED && o.dockC;
+    o.sats[n] = { n, name: o.recs[n]?.title || "", slot, angle: o.base + slot,
+      phase: fly ? "docking" : "orbit", t0: performance.now(), from: fly ? o.dockC : null,
+      whisper: !silent };
+    if (o.block && o.block.stage !== "hover") orbBlockClear();
+    if (!fly && !silent) orbWhisper(n);
+  }
+  function orbWhisper(n) {
+    const o = L.orb;
+    const s = o && o.sats[n];
+    if (!s || !s.whisper) return;
+    s.whisper = false;
+    inlineMsg("note", L.ctx.t("sat_whisper", s.name));
+  }
+  /* Hover, event-driven (the tick never touches the DOM): a circling dot
+   * eases to a stop under the pointer and its record reopens as a frameless
+   * block — never while a live capture stands, never during absorption. */
+  function orbHover() {
+    const o = L.orb;
+    if (!o || !L.open) return;
+    let hit = 0;
+    if (o.rev) { // hover retires while the cards are out
+      if (o.hover) { o.hover = 0; J.stage.style.cursor = ""; }
+      return;
+    }
+    if (J.mx !== undefined && !o.collapse && (!o.block || o.block.stage === "hover")) {
+      const sxm = J.mx - orbOffX();
+      const sym = J.my - stripY();
+      for (const [n, b] of Object.entries(o.rects)) {
+        if (b && sxm >= b[0] && sxm <= b[2] && sym >= b[1] && sym <= b[3]) { hit = Number(n); break; }
+      }
+    }
+    if (hit === o.hover) return;
+    o.hover = hit;
+    J.stage.style.cursor = hit ? "pointer" : "";
+    if (hit) orbBlockRender(hit, "hover");
+    else if (o.block && o.block.stage === "hover") orbBlockClear();
+  }
+
+  /* Authorization: never absorb a dot mid-flight — the collapse arms only
+   * when the full constellation is circling. */
+  function orbAuthorize() {
+    const o = L.orb;
+    if (!o || o.collapse || o.auth) return;
+    const arm = () => {
+      if (L.orb !== o || o.collapse || o.auth) return;
+      const all = Object.values(o.sats);
+      if (!all.length) { o.auth = true; o.authT = performance.now(); o.nameUp = false; return; }
+      if (!all.every((s) => s.phase === "orbit")) { L.timers.push(setTimeout(arm, 200)); return; }
+      if (REDUCED) {
+        o.sats = {}; o.rects = {}; o.auth = true; o.authT = performance.now(); o.nameUp = false;
+        orbNameHome();
+      } else {
+        o.collapse = { t0: performance.now() };
+        L.timers.push(setTimeout(orbNameHome, 1600)); // the name comes home
+      }
+    };
+    arm();
+  }
+  /* Review as orbit: the constellation keeps circling through the review
+   * exactly as before authorization. A reopened review seeds it from the
+   * draft (silently); an amended re-draft runs each CHANGED entity through
+   * the standard flow — its record displays, collapses to the dot, returns
+   * to orbit. Unchanged dots never break stride. */
+  function orbDraftRecs(draft) {
+    const t = L.ctx.t;
+    const recs = {};
+    const texts = (a) => (a ?? []).map((x) => (typeof x === "string" ? x : x?.text ?? "")).filter(Boolean);
+    const join = (a) => texts(a).join(" · ");
+    if (L.node?.id === "favorite_media") {
+      const list = [...(draft.media ?? [])].sort((a, b) => (a.named_order ?? 0) - (b.named_order ?? 0));
+      list.forEach((m, i) => {
+        recs[i + 1] = { title: m.title ?? "", heading: t("media_foot", i + 1, list.length),
+          values: { attractions: join(m.attractions) },
+          lines: texts(m.attractions).map((x) => ({ text: x })) };
+      });
+    } else {
+      const list = [...(draft.models ?? [])].sort((a, b) => (a.named_order ?? 0) - (b.named_order ?? 0));
+      list.forEach((m, i) => {
+        recs[i + 1] = { title: m.name ?? "", heading: t("entity_model", i + 1),
+          values: { admire: join(m.descriptors), same: join(m.similarities), different: join(m.differences) },
+          lines: [
+            ...texts(m.descriptors).map((x) => ({ text: x })),
+            ...texts(m.similarities).map((x) => ({ label: t("rm_similarities"), text: x })),
+            ...texts(m.differences).map((x) => ({ label: t("rm_differences"), text: x })),
+          ] };
+      });
+    }
+    return recs;
+  }
+  function orbNameAside() {
+    const o = L.orb;
+    if (!o) return;
+    o.nameUp = true;
+    if (J.stage && J.status.indexOf("next") !== L.idx) J.stage.dataset.orbup = "1";
+  }
+  function orbReview(draft) {
+    const o = orbEnsure();
+    const recs = orbDraftRecs(draft);
+    const prev = o.reviewRecs;
+    o.reviewRecs = recs;
+    for (const n of Object.keys(o.sats)) if (!recs[n]) { delete o.sats[n]; delete o.rects[n]; }
+    const ns = Object.keys(recs).map(Number);
+    orbNameAside();
+    if (!prev) {
+      for (const n of ns) { o.recs[n] = recs[n]; if (!o.sats[n]) orbLaunch(n, true); }
+      return;
+    }
+    const changed = ns.filter((n) => !prev[n] || prev[n].title !== recs[n].title
+      || JSON.stringify(prev[n].values) !== JSON.stringify(recs[n].values));
+    for (const n of ns) { o.recs[n] = recs[n]; if (!o.sats[n] && !changed.includes(n)) orbLaunch(n, true); }
+    orbReplay(changed);
+  }
+  function orbReplay(queue) {
+    const o = L.orb;
+    if (!o || !queue.length) return;
+    const n = queue.shift();
+    delete o.sats[n]; // the record comes down off the string to be re-set
+    delete o.rects[n];
+    orbBlockRender(n, "fill");
+    L.timers.push(setTimeout(() => {
+      if (!L.orb) return;
+      orbBlockRender(n, "kept");
+      L.timers.push(setTimeout(() => {
+        if (!L.orb) return;
+        orbDock(n);
+        L.timers.push(setTimeout(() => orbReplay(queue), 2400));
+      }, 950));
+    }, 1600));
+  }
+  function orbPos(o, ang, cx, cy) {
+    const R = ORB_R * o.orbK;
+    const tilt = -14 * Math.PI / 180, squish = Math.cos(76 * Math.PI / 180);
+    const ex = Math.cos(ang) * R, ey = Math.sin(ang) * R * squish;
+    return [cx + ex * Math.cos(tilt) - ey * Math.sin(tilt), cy + ex * Math.sin(tilt) + ey * Math.cos(tilt), Math.sin(ang)];
+  }
+  /* State advance, once per frame (called from the back pass). The block's
+   * sway-follow is the one sanctioned DOM write: a single translate on one
+   * pointer-inert element (handoff engineering note). */
+  function orbStep(ts, amp) {
+    const o = L.orb;
+    if (!o) return;
+    const dt = Math.min(50, ts - (o._ts || ts));
+    o._ts = ts;
+    const ringsOn = J.sat && !J.sat.offT;
+    const boost = 2.6;
+    o.spinMul += ((ringsOn ? boost : 1) - o.spinMul) * 0.06;
+    o.orbMul += ((ringsOn ? boost : o.auth || o.collapse ? 0.55 : 1) - o.orbMul) * 0.05;
+    o.nameP += ((o.nameUp ? 1 : 0) - o.nameP) * 0.016;
+    if (o.collapse) {
+      const t = Math.max(0, Math.min(1, (ts - o.collapse.t0) / 1500));
+      o.orbK = 1 - t * t * 0.855; // ease-in radius; angular speed rises as it tightens
+      if (t >= 1) {
+        o.collapse = null; o.orbK = 1; o.orbA = 0;
+        o.auth = true; o.authT = ts; o.nameUp = false;
+        o.sats = {}; o.rects = {}; o.hover = 0;
+        if (J.stage) J.stage.style.cursor = "";
+        if (o.rev) {
+          o.rev.plaqueDot = null;
+          o.rev.dotP = {};
+          o.rev.absorbed = true;
+          if (o.rev.sealDone) orbRevFinish();
+        }
+      }
+    }
+    if (!REDUCED) o.base += dt * (6.283 / 14000) * o.orbMul * (o.collapse ? 1 + 2.4 * (1 - o.orbK) : 1);
+    if (o.rev) { orbRevStep(ts, dt, amp); return; } // the review field owns angles and DOM
+    for (const s of Object.values(o.sats)) {
+      if (s.phase !== "orbit" && s.phase !== "docking") continue;
+      // The flight lands here, in state — paint never mutates. Time-based,
+      // so a tab hidden mid-flight settles on its first visible frame.
+      if (s.phase === "docking" && ts - s.t0 >= 1500) { s.phase = "orbit"; orbWhisper(s.n); }
+      const target = o.base + s.slot;
+      if (o.hover === s.n && s.phase === "orbit") continue; // held under the pointer
+      s.angle += (target - s.angle) * (REDUCED ? 1 : 0.08);
+    }
+    // an open capture block outranks the orbit: when the ellipse would cross
+    // it (narrow viewports), path and dots recede to a whisper until kept
+    const capOpen = o.block && o.block.stage !== "hover" && o.block.stage !== "dock";
+    const overlap = o.blockStage && o.nodeStage
+      && o.blockStage.x + (o.blockW || 300) > o.nodeStage.x - (ORB_R + 20);
+    o.dim += ((capOpen && overlap ? 0.15 : 1) - o.dim) * 0.07;
+    if (o.blockEl && o.block && o.block.stage !== "dock") {
+      o.blockF += (amp - o.blockF) * 0.12;
+      o.blockEl.style.transform = `translate(${o.blockF.toFixed(2)}px,0)`;
+    }
+  }
+  function orbDot(lg, ts, o, s, front, cx, cy, ink) {
+    let x, y, depth = 1, r = 3;
+    if (s.phase === "docking") {
+      const t = Math.max(0, Math.min(1, (ts - s.t0) / 1500));
+      const e = t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+      const [ox, oy] = orbPos(o, s.angle, cx, cy);
+      x = s.from[0] + (ox - s.from[0]) * e;
+      y = s.from[1] + (oy - s.from[1]) * e;
+      r = 5 - 2 * e;
+      if (!front) { o.rects[s.n] = null; return; }
+    } else {
+      const [ox, oy, sz] = orbPos(o, s.angle, cx, cy);
+      x = ox; y = oy; depth = sz;
+      o.rects[s.n] = [x - 12, y - 12, x + 12, y + 12];
+      if ((depth < -0.12) === front) return;
+    }
+    const hovered = o.hover === s.n && s.phase === "orbit";
+    if (hovered) r = 4.2;
+    const a = (s.phase === "docking" ? 1 : depth < -0.12 ? 0.3 : 1) * (s.phase === "orbit" ? o.dim : 1);
+    lg.save();
+    lg.globalAlpha = a;
+    lg.beginPath(); lg.arc(x, y, r, 0, 7);
+    lg.fillStyle = ink;
+    lg.fill();
+    // The name rides its dot through the lower arc, right of the dot as the
+    // mock had it. On the entry (chat) side it waits ~44° past the horizontal
+    // before fading in — an offset, not a flip — so it never meets the
+    // column; the exit side keeps the original early ramp.
+    const t0 = x > cx ? 0.7 : 0.15;
+    // While a dot is held under the pointer, only ITS name speaks — a
+    // neighbor's label fading in beside the hovered one just piles up.
+    const labA = (hovered ? 1 : o.hover ? 0 : s.phase === "orbit" ? Math.max(0, Math.min(1, (depth - t0) / 0.25)) * o.dim : 0)
+      * Math.max(0, Math.min(1, (o.orbK - 0.3) / 0.7));
+    if (labA > 0.02 && s.name) {
+      lg.globalAlpha = labA;
+      lg.font = "italic 600 13px Lora, serif";
+      lg.textAlign = "left";
+      lg.textBaseline = "middle";
+      lg.shadowColor = pcss((J.paint || {}).ts1, 1);
+      lg.shadowBlur = 8;
+      lg.fillStyle = ink;
+      lg.fillText(s.name, x + 12, y);
+      lg.shadowBlur = 0;
+    }
+    lg.restore();
+    if (s.phase !== "orbit") o.rects[s.n] = null;
+  }
+  function orbDrawBack(lg, ts, cx, cy) {
+    const o = L.orb;
+    if (!o || !lg) return;
+    if (o.rev) return; // the review field draws on its own full-stage canvas
+    const p = J.paint || {};
+    // the orbit line is earned: only once a dot is actually circling
+    const anyOrb = Object.values(o.sats).some((s) => s.phase === "orbit");
+    o.orbA += ((anyOrb ? 1 : 0) - o.orbA) * 0.045;
+    if (o.orbA > 0.02) {
+      const tilt = -14 * Math.PI / 180, squish = Math.cos(76 * Math.PI / 180);
+      lg.save();
+      lg.translate(cx, cy);
+      lg.rotate(tilt);
+      lg.strokeStyle = pcss(p.ink2, 0.12 * o.dim * o.orbA);
+      lg.lineWidth = 1;
+      lg.beginPath(); lg.ellipse(0, 0, ORB_R * o.orbK, ORB_R * o.orbK * squish, 0, 0, 7); lg.stroke();
+      lg.restore();
+    }
+    const ink = pcss(p.ink2, 1);
+    for (const s of Object.values(o.sats)) orbDot(lg, ts, o, s, false, cx, cy, ink);
+  }
+  function orbDrawFront(lg, ts, cx, cy) {
+    const o = L.orb;
+    if (!o || !lg) return;
+    const p = J.paint || {};
+    const pigTok = livePaintColor("var(--pig)");
+    const ink = o.auth ? pcss(pigTok, 1) : pcss(p.ink2, 1);
+    if (!o.rev) for (const s of Object.values(o.sats)) orbDot(lg, ts, o, s, true, cx, cy, ink);
+    // absorption: pigment takes the core, a two-ring ping carries it out
+    if (o.authT) {
+      const el = ts - o.authT;
+      if (el < 1900) {
+        const grd = lg.createRadialGradient(cx, cy, 1, cx, cy, 15);
+        grd.addColorStop(0, pcss(pigTok, 0.62));
+        grd.addColorStop(1, pcss(pigTok, 0));
+        lg.fillStyle = grd;
+        lg.beginPath(); lg.arc(cx, cy, 15, 0, 7); lg.fill();
+        for (let k = 0; k < 2; k++) {
+          const pr = Math.max(0, Math.min(1, (el - k * 300) / 1600));
+          if (pr <= 0 || pr >= 1) continue;
+          lg.beginPath(); lg.arc(cx, cy, 26 + pr * 130, 0, 7);
+          lg.strokeStyle = pcss(pigTok, (1 - pr) * 0.4);
+          lg.lineWidth = 1.4;
+          lg.stroke();
+        }
+      } else o.authT = 0;
+    }
+    // the dot condenses at the block's center of mass as the ink reaches it
+    if (o.block && o.block.stage === "dock" && o.dockC) {
+      const pr = Math.min(1, (ts - o.dockT) / 420);
+      const e = pr * pr * pr;
+      lg.beginPath(); lg.arc(o.dockC[0], o.dockC[1], 5 * e, 0, 7);
+      lg.fillStyle = pcss(p.ink2, 1);
+      lg.fill();
+    }
+  }
+
+  /* ── the review as expanded constellation (handoff 5): the draft leaves
+   * the chat column and becomes the field. Dots burn prograde, leave the
+   * orbit at the departure window, expand into the client's cards across
+   * the freed width; the pattern gathers beneath them; the client signs
+   * from orbit — cards fold to dots, board the wide ring, the ring comes
+   * home, and the existing infall/absorption takes it all. Ring mode only:
+   * a stage without room falls back to the in-column review. All rev
+   * geometry lives in STAGE coordinates on its own full-stage canvas (the
+   * strip canvas is 900px wide and would clip the reading ring). */
+  const REV_SQ = Math.cos(76 * Math.PI / 180);
+  const REV_TILT = -14 * Math.PI / 180;
+  // Every interview node whose structured draft the field can hold: the
+  // entity nodes, the recollections as borderless clippings, the authored
+  // objects sliced into groups — and the goal, an object with one property
+  // whose wording picker replaces it in place.
+  const REV_NODES = new Set(["role_models", "favorite_media", "early_recollections", "favorite_story", "motto", "counseling_goal"]);
+  function orbRevGate() {
+    if (REDUCED || !J.stage) return false;
+    const o = orbEnsure();
+    orbBlockPlace();
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    const nx = o.nodeStage?.x ?? 0;
+    return nx - 126 >= 220 && H >= 640 && W - 64 - nx - 16 - 240 >= 90;
+  }
+  function orbRevPresent(payload) {
+    const o = orbEnsure();
+    orbBlockClear();
+    orbBlockPlace();
+    orbNameAside();
+    // Entity nodes keep their live recs/dots in sync; the diff names what an
+    // amend actually changed. Sliced nodes (story, motto, ER) diff by card.
+    let changedEntities = [];
+    if (ORB_NODES.has(L.node?.id)) {
+      const recs = orbDraftRecs(payload.draft);
+      const ns = Object.keys(recs).map(Number).sort((a, b) => a - b);
+      for (const n of Object.keys(o.sats)) if (!recs[n]) { delete o.sats[n]; delete o.rects[n]; }
+      const prev = o.reviewRecs;
+      changedEntities = prev ? ns.filter((n) => !prev[n] || prev[n].title !== recs[n].title
+        || JSON.stringify(prev[n].values) !== JSON.stringify(recs[n].values)) : [];
+      o.reviewRecs = recs;
+      for (const n of ns) { o.recs[n] = recs[n]; if (!o.sats[n]) orbLaunch(n, true); }
+    }
+    if (o.rev) return orbRevUpdate(payload, changedEntities);
+    o.rev = { K: 0, phase: "reading", payload, ns: [], plaqueOn: false, plaqueK: 0, plaqueAnim: null,
+      footOn: false, launchMul: 1, depT0: 0, boardT0: 0, orbitCatch: null, shrinkT0: 0, shrinkK0: 1,
+      rePulseT: 0, rePulseN: 0, curB: {}, dotP: {}, els: { cards: {}, plaque: null, foot: null },
+      cv: null, lastG: null, chatHidden: false, plaqueDot: null, swayF: 0,
+      sealDone: false, absorbed: false, footPos: null, cardHtml: null, content: null };
+    orbRevBuildDom();
+    orbRevSeedDots();
+    // the takeover breathes in after the counselor's line lands
+    L.timers.push(setTimeout(() => {
+      const r = L.orb?.rev;
+      if (!r) return;
+      r.chatHidden = true;
+      J.frame?.classList.add("br7-revout");
+      J.stage?.classList.add("br7-revfield");
+    }, 600));
+  }
+  /* Every card gets a dot on the capture orbit to depart from. Entity nodes
+   * already circle theirs; sliced nodes seed one silent dot per card. */
+  function orbRevSeedDots() {
+    const o = L.orb, r = o.rev;
+    r.ns.forEach((key, i) => {
+      if (!o.sats[key]) {
+        const slot = i * (6.283 / r.ns.length);
+        o.sats[key] = { n: key, name: "", slot, angle: o.base + slot, phase: "orbit" };
+      }
+      const s = o.sats[key];
+      s.k = s.k ?? 0; s.anim = s.anim ?? null; s.animT = s.animT ?? 0;
+      s.launch = s.launch ?? null; s.gone = false; s.boardFrom = null;
+      if (!s.name) s.name = r.content?.cards[i]?.title || "";
+      if (!o.recs[key]) o.recs[key] = { title: s.name };
+    });
+  }
+  /* An amended re-draft: the changed card re-sets in place — ink refresh,
+   * knot ring-pulse, a 5% scale dip. Nothing makes the round trip. */
+  function orbRevUpdate(payload, changedEntities) {
+    const o = L.orb, r = o.rev;
+    r.payload = payload;
+    const changedHtml = orbRevBuildDom(); // refresh + per-card diff; updates r.ns
+    orbRevSeedDots();
+    for (const key of r.ns) {
+      const s = o.sats[key];
+      // a card new since the last draft expands in place at its knot
+      if ((s.k ?? 0) < 1 && !s.anim && !s.launch) s.anim = { t0: performance.now(), dir: 1 };
+    }
+    const changed = [...new Set([...changedEntities, ...changedHtml])];
+    if (changed.length) { r.rePulseT = performance.now(); r.rePulseN = changed[0]; }
+    r.phase = "reading";
+    L.composerMode = "answer";
+    inlineCompose(false);
+    L.timers.push(setTimeout(() => {
+      const r2 = L.orb?.rev;
+      if (!r2 || r2.phase !== "reading") return;
+      r2.chatHidden = true;
+      J.frame?.classList.add("br7-revout");
+    }, 2200));
+  }
+  /* Per-node card content: every interview node's structured draft becomes
+   * the constellation — the entities (roles, favorites), the recollections
+   * as borderless clippings, or the authored object sliced into groups
+   * (story, motto). No pattern material → no plaque and no fourth dot; the
+   * verification line joins the foot instead. */
+  function orbRevContent(payload) {
+    const ctx = L.ctx, t = ctx.t, esc = ctx.esc;
+    const quotes = payload.verified_quotes ?? [];
+    const mark = (s) => ctx.markVerbatim ? ctx.markVerbatim(String(s ?? ""), quotes) : esc(String(s ?? ""));
+    const d = payload.draft ?? {};
+    const id = L.node?.id;
+    const cards = [];
+    const plq = [];
+    const line = (txt, label) => `<div class="br7-rev-line">`
+      + (label ? `<b>${esc(label)}</b>` : "") + mark(txt) + `</div>`;
+    const head = (eyebrow, title) => `<div class="br7-rev-eyebrow">${esc(eyebrow)}</div>`
+      + (title ? `<div class="br7-rev-name">${esc(title)}</div>` : "");
+    if (id === "early_recollections") {
+      const list = [...(d.recollections ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      list.forEach((rc, i) => {
+        const story = typeof rc.story === "string" && rc.story.trim() ? rc.story.trim() : "";
+        const paras = (story && story.length <= 380 ? story.split(/\n{2,}|\n/) : (rc.scene_phrases ?? []))
+          .map((x) => String(x).trim()).filter(Boolean);
+        cards.push({ key: i + 1, title: rc.headline || t("rev_er_eyebrow", i + 1),
+          html: `<div class="br7-rev-eyebrow">${esc(t("rev_er_eyebrow", i + 1))}</div>`
+            + (rc.headline ? `<h3 class="br7-rev-hl">${esc(rc.headline)}</h3>` : "")
+            + (rc.feeling ? `<div class="br7-rev-date">— ${esc(rc.feeling)}</div>` : "")
+            + `<div class="br7-rev-body">${paras.map((x) => `<p>${esc(x)}</p>`).join("")}</div>` });
+      });
+      if (d.first_verb_of_first_story) plq.push(`<div class="br7-rev-primacy">«${mark(d.first_verb_of_first_story)}» — ${esc(t("rev_er_verb_note"))}</div>`);
+      if (d.sequence_reading) plq.push(`<div class="br7-rev-echo">${esc(d.sequence_reading)}</div>`);
+    } else if (id === "favorite_story") {
+      cards.push({ key: 1, title: d.title || "",
+        html: head(t("rev_st_story"), d.title)
+          + (d.medium ? `<div class="br7-rev-line"><b>${esc(String(d.medium))}</b></div>` : "") });
+      cards.push({ key: 2, title: d.protagonist || "",
+        html: head(t("rev_st_hero"), d.protagonist) + (d.predicament ? line(d.predicament) : "") });
+      cards.push({ key: 3, title: t("rev_st_words"),
+        html: head(t("rev_st_words")) + (d.key_phrases ?? []).map((x) => line(x)).join("") });
+      if (d.similarity_to_self) plq.push(`<div class="br7-rev-primacy">«${mark(d.similarity_to_self)}» — ${esc(t("rev_st_bridge_note"))}</div>`);
+    } else if (id === "motto") {
+      cards.push({ key: 1, title: d.motto || "",
+        html: `<div class="br7-rev-eyebrow">${esc(t("rev_mo_motto"))}</div>`
+          + `<h3 class="br7-rev-hl">${mark(d.motto ?? "")}</h3>` });
+      if (d.origin) cards.push({ key: 2, title: t("rev_mo_origin"), html: head(t("rev_mo_origin")) + line(d.origin) });
+      if (d.when_it_surfaces) cards.push({ key: cards.length + 1, title: t("rev_mo_when"), html: head(t("rev_mo_when")) + line(d.when_it_surfaces) });
+    } else if (id === "counseling_goal") {
+      // The goal as an object: one property — the named goal. Picking a
+      // wording replaces the property in place (the re-set pulse says so).
+      const cur = L.review?.currentText ?? payload.candidates?.[0] ?? "";
+      cards.push({ key: 1, title: t("rev_goal_eyebrow"),
+        html: `<div class="br7-rev-eyebrow">${esc(t("rev_goal_eyebrow"))}</div>`
+          + `<h3 class="br7-rev-hl">${L.review?.edited ? esc(cur) : mark(cur)}</h3>` });
+    } else {
+      // entity nodes: roles / favorites, from the synced recs
+      const o = L.orb;
+      const ns = Object.keys(o.reviewRecs ?? {}).map(Number).sort((a, b) => a - b);
+      for (const n of ns) {
+        const rec = o.reviewRecs[n];
+        cards.push({ key: n, title: rec.title,
+          html: head(rec.heading, rec.title)
+            + (rec.lines ?? []).map((ln) => line(ln.text, ln.label)).join("") });
+      }
+      if (d.primacy_trait) plq.push(`<div class="br7-rev-primacy">«${mark(d.primacy_trait)}» — ${esc(t("rev_primacy_note"))}</div>`);
+      // Older drafts carry a model deviation: repeated_traits spread as
+      // numeric keys. Read them back as the list they were meant to be.
+      const repeated = Array.isArray(d.repeated_traits) && d.repeated_traits.length ? d.repeated_traits
+        : Object.keys(d).filter((k) => /^\d+$/.test(k)).map((k) => d[k])
+          .filter((x) => x && typeof x === "object" && "trait" in x);
+      for (const rt of repeated) {
+        const cnt = Math.min(cards.length, Math.max(2, (rt.echoes ?? []).length));
+        plq.push(`<div class="br7-rev-echo">«${mark(rt.trait ?? "")}» <b>${esc(t("rev_echo", cnt, cards.length))}</b></div>`);
+      }
+      if (d.shared_by_all) plq.push(`<div class="br7-rev-shared">«${mark(d.shared_by_all)}»</div>`);
+      for (const g of d.guides ?? []) if (g?.name) plq.push(`<div class="br7-rev-guide">${esc(t("rev_guide", g.name))}</div>`);
+    }
+    const verify = `<div class="br7-rev-verify">✓ ${L.review?.edited
+      ? esc(t("edited_by_you"))
+      : `${esc(t("verified", quotes.length))} · ${esc(t("braid_verbatim_note"))}`}</div>`;
+    const plaqueHtml = plq.length
+      ? `<div class="br7-rev-eyebrow">${esc(t("rev_pattern_eyebrow"))}</div>` + plq.join("") + verify
+      : null;
+    return { cards, plaqueHtml, verify };
+  }
+  /** Build/refresh the field DOM from the content; returns the keys whose
+   * card ink actually changed (the amend pulse). */
+  function orbRevBuildDom() {
+    const o = L.orb, r = o.rev;
+    const ctx = L.ctx, t = ctx.t, esc = ctx.esc;
+    const payload = r.payload;
+    const content = orbRevContent(payload);
+    r.content = content;
+    const keys = content.cards.map((c) => c.key);
+    for (const key of r.ns.filter((k) => !keys.includes(k))) {
+      r.els.cards[key]?.remove();
+      delete r.els.cards[key];
+      delete r.curB[key];
+      delete r.dotP[key];
+      delete o.sats[key];
+    }
+    r.ns = keys;
+    if (!r.cv || !r.cv.isConnected) {
+      r.cv = document.createElement("canvas");
+      r.cv.className = "br7-revcv";
+      // under the strip: the sphere and thread draw over the wide ring
+      J.strip?.parentElement?.insertBefore(r.cv, J.strip);
+      orbRevSizeCv();
+    }
+    const changed = [];
+    for (const c of content.cards) {
+      let el = r.els.cards[c.key];
+      if (!el || !el.isConnected) {
+        el = document.createElement("div");
+        el.className = "br7-revcard";
+        el.style.transform = "scale(0)";
+        J.stage.appendChild(el);
+        r.els.cards[c.key] = el;
+      }
+      if (!r.cardHtml || r.cardHtml[c.key] !== c.html) {
+        el.innerHTML = c.html;
+        if (r.cardHtml && r.cardHtml[c.key] !== undefined) changed.push(c.key);
+      }
+    }
+    r.cardHtml = Object.fromEntries(content.cards.map((c) => [c.key, c.html]));
+    // the pattern plaque — only when there is pattern material to hold
+    if (content.plaqueHtml) {
+      if (!r.els.plaque || !r.els.plaque.isConnected) {
+        const pl = document.createElement("div");
+        pl.className = "br7-revplaque";
+        pl.style.opacity = "0";
+        J.stage.appendChild(pl);
+        r.els.plaque = pl;
+      }
+      r.els.plaque.innerHTML = content.plaqueHtml;
+    } else if (r.els.plaque) {
+      r.els.plaque.remove();
+      r.els.plaque = null;
+    }
+    // the foot: authorize language + the only two interactive elements —
+    // and the verification line, when no plaque carries it
+    if (!r.els.foot || !r.els.foot.isConnected) {
+      const ft = document.createElement("div");
+      ft.className = "br7-revfoot";
+      ft.style.opacity = "0";
+      J.stage.appendChild(ft);
+      r.els.foot = ft;
+      ft.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.revAmend != null) orbRevAmend();
+        else if (b.dataset.revAuth != null) orbRevAuthorize();
+      });
+    }
+    r.els.foot.innerHTML = (content.plaqueHtml ? "" : content.verify)
+      + (payload.authorize_language
+        ? `<div class="br7-rev-authlang">${esc(payload.authorize_language)}</div>` : "")
+      + `<div class="br7-rev-acts"><button type="button" class="br7-rev-ghost" data-rev-amend>${esc(t("braid_amend"))}</button>`
+      + `<button type="button" class="br7-rev-sign" data-rev-auth>${esc(t("braid_authorize"))}</button></div>`;
+    orbRevBuildPicker();
+    return changed;
+  }
+  /* The wording picker (candidates mode — the goal): the other phrasings as
+   * quiet tappable lines beneath the card, plus the hand edit. A pick just
+   * replaces the object's property — the card refreshes with the re-set
+   * pulse, nothing else moves. */
+  function orbRevBuildPicker() {
+    const o = L.orb, r = o.rev;
+    const ctx = L.ctx, t = ctx.t, esc = ctx.esc;
+    const payload = r.payload;
+    if (payload.mode !== "candidates" || !Array.isArray(payload.candidates)) {
+      if (r.els.picker) { r.els.picker.remove(); r.els.picker = null; }
+      return;
+    }
+    if (!r.els.picker || !r.els.picker.isConnected) {
+      const pk = document.createElement("div");
+      pk.className = "br7-revpicker";
+      pk.style.opacity = "0";
+      J.stage.appendChild(pk);
+      r.els.picker = pk;
+      pk.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        const r2 = L.orb?.rev;
+        if (!r2 || (r2.phase !== "reading" && r2.phase !== "amending")) return;
+        if (b.dataset.revAlt != null) {
+          L.review.currentText = r2.payload.candidates[Number(b.dataset.revAlt)] ?? L.review.currentText;
+          L.review.edited = false;
+          r2.editingWording = false;
+        } else if (b.dataset.revEdit != null) {
+          r2.editingWording = !r2.editingWording;
+        } else if (b.dataset.revSave != null) {
+          const ta = r2.els.picker.querySelector("textarea");
+          const v = ta && ta.value.trim();
+          if (v) { L.review.currentText = v; L.review.edited = true; }
+          r2.editingWording = false;
+        } else return;
+        const ch = orbRevBuildDom();
+        if (ch.length) { r2.rePulseT = performance.now(); r2.rePulseN = ch[0]; }
+      });
+    }
+    const cur = L.review?.currentText ?? "";
+    if (r.editingWording) {
+      r.els.picker.innerHTML = `<textarea class="br7-revpicker-ta">${esc(cur)}</textarea>`
+        + `<div class="br7-rev-acts"><button type="button" class="br7-rev-ghost" data-rev-edit>${esc(t("cancel_edit"))}</button>`
+        + `<button type="button" class="br7-rev-ghost" data-rev-save>${esc(t("save_wording"))}</button></div>`;
+    } else {
+      const others = payload.candidates
+        .map((c, i) => ({ c, i }))
+        .filter(({ c }) => c !== cur);
+      r.els.picker.innerHTML = (others.length
+        ? `<div class="br7-rev-eyebrow">${esc(t("alt_label"))}</div>`
+          + others.map(({ c, i }) => `<button type="button" class="br7-revpicker-alt" data-rev-alt="${i}">${esc(c)}</button>`).join("")
+        : "")
+        + `<div class="br7-rev-acts"><button type="button" class="br7-rev-ghost" data-rev-edit>${esc(t("edit_wording"))}</button></div>`;
+    }
+  }
+  function orbRevSizeCv() {
+    const r = L.orb?.rev;
+    if (!r || !r.cv || !J.stage) return;
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    r.cv.width = Math.round(W * DPR);
+    r.cv.height = Math.round(H * DPR);
+    r.cv.style.width = W + "px";
+    r.cv.style.height = H + "px";
+  }
+  /* The collision-aware ring layout (mock, generalized to N entities): the
+   * roles spread evenly across the freed width as the top row, outer cards
+   * dropped half a card so the row bows with the arc; the pattern holds the
+   * center beneath, pushed past any card it would strike; the foot anchors
+   * to the bottom and yields for the plaque. */
+  function orbRevLayout() {
+    const o = L.orb, r = o?.rev;
+    if (!r || !J.stage) return null;
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    const nx = o.nodeStage.x, ny = o.nodeStage.y;
+    const N = r.ns.length;
+    const hs = r.ns.map((n) => r.els.cards[n]?.offsetHeight || 180);
+    const ph = r.els.plaque?.offsetHeight || 190;
+    const fh = r.els.foot?.offsetHeight || 100;
+    const E = W - 40 - 24;
+    const cw = 260;
+    const reach = Math.max(60, E - 16 - cw - nx);
+    const RS = 0.8;
+    let pgap = Math.max(60, Math.min(170, nx - 56 - cw) * RS);
+    if (pgap + 40 > reach) pgap = Math.max(60, reach - 40);
+    const cPlusR = Math.min(Math.max(reach, pgap + 40), 560) * Math.min(1, RS + 0.08);
+    const rxR = (pgap + cPlusR) / 2, c = cPlusR - rxR;
+    let ryR = Math.sqrt(Math.max(rxR * rxR - c * c, 130 * 130));
+    ryR = Math.min(ryR, Math.max(140, (ny - 56) / 0.703));
+    const out = { boxes: {}, knots: {}, plq: null, foot: null, G: { rxR, ryR, c }, ph };
+    const bandW = E - 24;
+    // The row hugs the ring rather than the screen edges (Michael: "bring
+    // the role a bit closer") — its span caps at the ring's width and
+    // centers on the ring's own center.
+    const rcx = nx + c;
+    const span = Math.min(bandW, 2 * rxR + cw + 40);
+    const left0 = Math.max(24, Math.min(rcx - span / 2, W - 40 - span));
+    const gap = Math.max(18, (span - N * cw) / (N + 1));
+    r.ns.forEach((n, i) => {
+      const bx = left0 + gap + i * (cw + gap);
+      const drop = N >= 3 && i !== Math.floor(N / 2) ? hs[i] * 0.5 : 0;
+      // floor 84: the top card's eyebrow must clear the back-link line
+      const by = Math.min(H - 40 - hs[i], 84 + drop);
+      out.boxes[n] = { x: bx, y: by, w: cw, h: hs[i] };
+      out.knots[n] = { x: bx + cw / 2, y: by - 16 };
+    });
+    const footX = Math.max(264, Math.min(nx + c, W - 264));
+    if (r.els.plaque) {
+      const mid = (24 + E) / 2;
+      const pw = Math.min(348, E - 48);
+      const px = Math.max(24, mid - pw / 2);
+      let py = Math.max(ny + 36, Math.min(ny + 52, H - 124 - ph - 14));
+      for (const n of r.ns) {
+        const b = out.boxes[n];
+        if (b && px < b.x + b.w && b.x < px + pw && py < b.y + b.h + 14) py = Math.max(py, b.y + b.h + 14);
+      }
+      out.plq = { x: px, y: py, w: pw };
+      out.foot = { x: footX, y: Math.min(Math.max(H - 14 - fh, py + ph + 14), H - 8 - fh) };
+    } else {
+      out.foot = { x: footX, y: H - 14 - fh };
+    }
+    r.lastG = out.G;
+    return out;
+  }
+  function orbRevMix(ang, K, rK, pull) {
+    const o = L.orb, r = o.rev, G = r.lastG || { rxR: 138, ryR: 138 * REV_SQ, c: 0 };
+    const rx = (138 + (G.rxR - 138) * K) * rK;
+    const ry = (138 * REV_SQ + (G.ryR - 138 * REV_SQ) * K) * rK;
+    const tl = REV_TILT * (1 - K);
+    const cxE = o.nodeStage.x + r.swayF + G.c * K * (1 - (pull ?? 0));
+    const ex = Math.cos(ang) * rx, ey = Math.sin(ang) * ry;
+    return [cxE + ex * Math.cos(tl) - ey * Math.sin(tl), o.nodeStage.y + ex * Math.sin(tl) + ey * Math.cos(tl), Math.sin(ang)];
+  }
+  function orbRevTangent(ang, K) {
+    const G = L.orb.rev.lastG || { rxR: 138, ryR: 138 * REV_SQ };
+    const rx = 138 + (G.rxR - 138) * K;
+    const ry = 138 * REV_SQ + (G.ryR - 138 * REV_SQ) * K;
+    const tl = REV_TILT * (1 - K);
+    const dex = -Math.sin(ang) * rx, dey = Math.cos(ang) * ry;
+    const vx = dex * Math.cos(tl) - dey * Math.sin(tl), vy = dex * Math.sin(tl) + dey * Math.cos(tl);
+    const l = Math.hypot(vx, vy) || 1;
+    return [vx / l, vy / l];
+  }
+  function orbRevSphereA() {
+    const r = L.orb?.rev;
+    if (!r) return 1;
+    const o = L.orb;
+    const cardsOut = Math.max(0, ...r.ns.map((n) => o.sats[n]?.k ?? 0));
+    return 1 - 0.85 * r.K * cardsOut;
+  }
+  function orbRevNameA() {
+    const r = L.orb?.rev;
+    return r ? Math.max(0, 1 - r.K * 1.6) : 1;
+  }
+  function orbRevAmend() {
+    const r = L.orb?.rev;
+    if (!r || r.phase !== "reading") return;
+    if (!L.ctx.wsLive()) return inlineConnLost();
+    r.phase = "amending";
+    r.chatHidden = false;
+    J.frame?.classList.remove("br7-revout");
+    L.composerMode = "amend";
+    inlineCompose(true, L.ctx.t("amend_placeholder"));
+  }
+  function orbRevAuthorize() {
+    const o = L.orb, r = o?.rev;
+    if (!r || (r.phase !== "reading" && r.phase !== "amending")) return;
+    const m = { type: "review_action", action: "authorize" };
+    if (r.payload?.mode === "candidates") m.value = L.review?.currentText ?? r.payload.candidates?.[0] ?? "";
+    if (!L.ctx.wsSend(m)) return inlineConnLost();
+    orbRevSealStart();
+  }
+  /* The four-beat seal: fold → board the wide ring (tangent-matched, ordered
+   * insertion, pure prograde) → circle → the ring comes home → infall. */
+  function orbRevSealStart() {
+    const o = L.orb, r = o?.rev;
+    if (!r || r.phase === "sealing") return;
+    r.phase = "sealing";
+    r.footOn = false;
+    r.chatHidden = true;
+    J.frame?.classList.add("br7-revout");
+    if (r.els.foot) { r.els.foot.style.opacity = "0"; r.els.foot.style.pointerEvents = "none"; }
+    const N = r.ns.length;
+    const hasPlq = !!r.els.plaque;
+    r.ns.forEach((n, i) => L.timers.push(setTimeout(() => {
+      const s = L.orb?.sats[n];
+      if (s) s.anim = { t0: performance.now(), dir: -1 };
+    }, 400 + i * 140)));
+    if (hasPlq) L.timers.push(setTimeout(() => { if (L.orb?.rev) L.orb.rev.plaqueAnim = { t0: performance.now() }; }, 400 + N * 140));
+    L.timers.push(setTimeout(() => {
+      const o2 = L.orb, r2 = o2?.rev;
+      if (!r2) return;
+      // ordered insertion, left→right along the upper arc — each dot enters
+      // nearest its own knot; even-family spacing in chronology order
+      const M = r2.ns.length + (hasPlq ? 1 : 0);
+      const a0 = Math.PI + 0.35;
+      const step = 6.283 / Math.max(1, M);
+      if (hasPlq) r2.plaqueDot = { angle: 0, slot: 0 };
+      const all = [...r2.ns.map((n) => o2.sats[n]), ...(hasPlq ? [r2.plaqueDot] : [])];
+      all.forEach((s, i) => { s.angle = a0 + i * step; s.slot = s.angle - o2.base; });
+      if (hasPlq) {
+        const pb = r2.curB.p;
+        if (pb) r2.dotP.p = [pb.x + (r2.lastPlqW || 320) / 2, pb.y + 70, 1];
+      }
+      r2.boardT0 = performance.now();
+      all.forEach((s, i) => {
+        const key = i < r2.ns.length ? r2.ns[i] : "p";
+        s.boardFrom = r2.dotP[key] ? [r2.dotP[key][0], r2.dotP[key][1]] : null;
+      });
+      r2.orbitCatch = "wide";
+    }, 400 + N * 140 + 560));
+    L.timers.push(setTimeout(() => {
+      const r2 = L.orb?.rev;
+      if (!r2) return;
+      r2.shrinkT0 = performance.now();
+      r2.shrinkK0 = r2.K;
+      r2.orbitCatch = "shrink";
+    }, 400 + N * 140 + 560 + 2400));
+    L.timers.push(setTimeout(() => {
+      const o2 = L.orb;
+      if (!o2?.rev) return;
+      o2.collapse = { t0: performance.now() }; // the existing infall + absorb take it home
+    }, 400 + N * 140 + 560 + 2400 + 2000));
+  }
+  function orbRevSealDone() {
+    const r = L.orb?.rev;
+    if (!r) { orbAuthorize(); inlineSeal(); return; }
+    r.sealDone = true;
+    orbRevSealStart(); // idempotent — covers an authorize that came from outside the field
+    if (r.absorbed) orbRevFinish();
+  }
+  function orbRevFinish() {
+    orbRevTeardown();
+    inlineSeal();
+  }
+  function orbRevTeardown() {
+    const o = L.orb, r = o?.rev;
+    if (!r) return;
+    for (const el of Object.values(r.els.cards)) el?.remove();
+    r.els.plaque?.remove();
+    r.els.foot?.remove();
+    r.els.picker?.remove();
+    r.cv?.remove();
+    o.rev = null;
+    J.frame?.classList.remove("br7-revout");
+    J.stage?.classList.remove("br7-revfield");
+  }
+  /* Per-frame rev machinery: state advance + the sanctioned pointer-inert
+   * DOM writes + the full-stage canvas pass. Called from orbStep. */
+  function orbRevStep(ts, dt, amp) {
+    const o = L.orb, r = o.rev;
+    if (!r) return;
+    r.K += (1 - r.K) * 0.04;
+    r.swayF += (amp - r.swayF) * 0.12;
+    const LY = orbRevLayout();
+    if (!LY) return;
+    const rK = o.orbK;
+    const pull = Math.max(0, Math.min(1, (1 - o.orbK) / 0.855));
+    // prograde burn while any dot still waits for its departure window
+    const launching = r.K > 0.02 && !o.collapse && !r.orbitCatch
+      && r.ns.some((n) => { const s = o.sats[n]; return s && !s.launch && (s.k ?? 0) <= 0 && !s.anim; });
+    r.launchMul += ((launching ? 3.6 : 1) - r.launchMul) * 0.05;
+    if (r.orbitCatch === "shrink") {
+      const t = Math.min(1, (ts - r.shrinkT0) / 1700), e = t * t * (3 - 2 * t);
+      r.K = r.shrinkK0 * (1 - e);
+    }
+    const dots = [...r.ns.map((n) => ({ key: n, s: o.sats[n] })), ...(r.plaqueDot ? [{ key: "p", s: r.plaqueDot }] : [])];
+    dots.forEach(({ key, s }, i) => {
+      if (!s) return;
+      if (s.anim) {
+        const t = Math.max(0, Math.min(1, (ts - s.anim.t0) / (s.anim.dir > 0 ? 520 : 420)));
+        s.k = s.anim.dir > 0 ? 1 - Math.pow(1 - t, 3) : 1 - Math.pow(t, 2.2);
+        s.animT = t;
+        if (t >= 1) {
+          s.k = s.anim.dir > 0 ? 1 : 0;
+          s.anim = null;
+          // the pattern waits for the full row, the foot for the pattern
+          if (s.k >= 1 && !r.plaqueOn && r.phase === "reading"
+            && r.ns.every((n) => (o.sats[n]?.k ?? 0) >= 1)) {
+            L.timers.push(setTimeout(() => { if (L.orb?.rev) L.orb.rev.plaqueOn = true; }, 300));
+            L.timers.push(setTimeout(() => {
+              const r2 = L.orb?.rev;
+              if (r2 && (r2.phase === "reading" || r2.phase === "amending")) r2.footOn = true;
+            }, 1100));
+          }
+        }
+      }
+      if (key === "p" && !r.orbitCatch && !o.collapse) return; // the plaque has no dot until it boards
+      if (r.K > 0.02 && !o.collapse && !r.orbitCatch) {
+        // departure: burn prograde, leave at the window (the ring's left
+        // point, where motion runs upward) — never reversing
+        if (!r.depT0) r.depT0 = ts;
+        const kn = LY.knots[key] || { x: o.nodeStage.x, y: o.nodeStage.y };
+        if (!s.launch) {
+          const aPrev = s.angle;
+          if (!REDUCED) s.angle += dt * (6.283 / 14000) * o.orbMul * r.launchMul;
+          const op = orbRevMix(s.angle, r.K, 1, 0);
+          r.dotP[key] = op;
+          const m = (x) => ((x % 6.283) + 6.283) % 6.283;
+          if (REDUCED || (ts - r.depT0 > 200 && m(aPrev) < Math.PI && m(s.angle) >= Math.PI)) {
+            const tg = orbRevTangent(s.angle, r.K);
+            s.launch = { t0: ts, p0: [op[0], op[1]], c: [op[0] + tg[0] * 130, op[1] + tg[1] * 130] };
+          }
+        } else {
+          const lt = Math.min(1, (ts - s.launch.t0) / (REDUCED ? 1 : 950));
+          const e = lt * lt * (3 - 2 * lt), u = 1 - e;
+          const tx3 = kn.x + r.swayF, ty3 = kn.y;
+          r.dotP[key] = [
+            u * u * s.launch.p0[0] + 2 * u * e * s.launch.c[0] + e * e * tx3,
+            u * u * s.launch.p0[1] + 2 * u * e * s.launch.c[1] + e * e * ty3, 1];
+          if (lt >= 1 && !s.anim && (s.k ?? 0) < 1 && (r.phase === "reading" || r.phase === "amending")) {
+            s.anim = { t0: ts, dir: 1 };
+          }
+        }
+      } else {
+        r.depT0 = 0;
+        if (o.collapse) s.angle += dt * (6.283 / 9000) * (1 + 2.6 * (1 - rK));
+        else if (r.orbitCatch) s.angle += dt * (6.283 / 14000) * o.orbMul; // pure forward — never a backward sweep
+        else s.angle += (o.base + s.slot - s.angle) * 0.08;
+        const tp = orbRevMix(s.angle, r.K, rK, pull);
+        let tx2 = tp[0], ty2 = tp[1];
+        if (r.orbitCatch === "wide" && s.boardFrom) {
+          // tangent-matched insertion: arrive moving WITH the ring
+          const tb = Math.max(0, Math.min(1, (ts - r.boardT0 - i * 140) / 1100));
+          const eb = tb * tb * (3 - 2 * tb), u = 1 - eb;
+          const tg = orbRevTangent(s.angle, r.K);
+          const cxp = tp[0] - tg[0] * 110, cyp = tp[1] - tg[1] * 110;
+          tx2 = u * u * s.boardFrom[0] + 2 * u * eb * cxp + eb * eb * tp[0];
+          ty2 = u * u * s.boardFrom[1] + 2 * u * eb * cyp + eb * eb * tp[1];
+        }
+        const cur = r.dotP[key];
+        r.dotP[key] = cur ? [cur[0] + (tx2 - cur[0]) * 0.12, cur[1] + (ty2 - cur[1]) * 0.12, tp[2]] : [tx2, ty2, tp[2]];
+      }
+    });
+    // ---- sanctioned DOM writes: pointer-inert cards + plaque + foot ----
+    const overlaying = !r.chatHidden && r.K > 0.5;
+    r.ns.forEach((n) => {
+      const el = r.els.cards[n];
+      const s = o.sats[n];
+      if (!el || !s) return;
+      const B = LY.boxes[n];
+      const k = s.k ?? 0;
+      if (k <= 0 || !B) { el.style.transform = "scale(0)"; delete r.curB[n]; return; }
+      let cb = r.curB[n];
+      if (!cb || k < 0.02) cb = r.curB[n] = { x: B.x, y: B.y };
+      else { cb.x += (B.x - cb.x) * 0.14; cb.y += (B.y - cb.y) * 0.14; }
+      let sc = 0.012 + 0.988 * k;
+      if (r.rePulseT && n === r.rePulseN && ts - r.rePulseT < 500) {
+        sc *= 1 - 0.05 * Math.sin(Math.PI * (ts - r.rePulseT) / 500);
+      }
+      el.style.width = B.w + "px";
+      el.style.transform = `translate(${(cb.x + r.swayF).toFixed(1)}px, ${cb.y.toFixed(1)}px) scale(${sc.toFixed(4)})`;
+      el.style.opacity = overlaying ? "0.3" : "1";
+    });
+    if (r.els.picker) {
+      const k1 = o.sats[r.ns[0]]?.k ?? 0;
+      const cb = r.curB[r.ns[0]], B = LY.boxes[r.ns[0]];
+      const on = cb && B && k1 > 0.02 && r.phase !== "sealing";
+      if (on) {
+        r.els.picker.style.width = B.w + "px";
+        r.els.picker.style.transform = `translate(${(cb.x + r.swayF).toFixed(1)}px, ${(cb.y + B.h + 14).toFixed(1)}px)`;
+        r.els.picker.style.opacity = (k1 * (overlaying ? 0.3 : 1)).toFixed(3);
+      } else r.els.picker.style.opacity = "0";
+      r.els.picker.style.pointerEvents = on && !overlaying ? "auto" : "none";
+    }
+    if (r.els.plaque && LY.plq) {
+      r.plaqueK += (((r.phase === "reading" || r.phase === "amending") && r.plaqueOn ? 1 : 0) - r.plaqueK) * 0.055;
+      let pb = r.curB.p;
+      if (!pb || r.plaqueK < 0.05) pb = r.curB.p = { x: LY.plq.x, y: LY.plq.y };
+      else { pb.x += (LY.plq.x - pb.x) * 0.14; pb.y += (LY.plq.y - pb.y) * 0.14; }
+      r.lastPlqW = LY.plq.w;
+      let psc = 1, pop = r.plaqueK * (overlaying ? 0.3 : 1);
+      if (r.plaqueAnim) {
+        const t = Math.max(0, Math.min(1, (ts - r.plaqueAnim.t0) / 420));
+        psc = 1 - Math.pow(t, 2.2) * 0.988;
+        pop = Math.max(pop, 1 - t * 0.2);
+        if (t >= 1) pop = 0;
+      }
+      r.els.plaque.style.width = LY.plq.w + "px";
+      r.els.plaque.style.transform = `translate(${(pb.x + r.swayF).toFixed(1)}px, ${(pb.y + (1 - r.plaqueK) * 12).toFixed(1)}px) scale(${psc.toFixed(4)})`;
+      r.els.plaque.style.opacity = pop.toFixed(3);
+    }
+    if (r.els.foot && LY.foot) {
+      const fp = r.footPos;
+      if (!fp || Math.abs(fp.x - LY.foot.x) > 2 || Math.abs(fp.y - LY.foot.y) > 2 || fp.on !== r.footOn) {
+        r.footPos = { x: LY.foot.x, y: LY.foot.y, on: r.footOn };
+        const fw = 480;
+        r.els.foot.style.width = fw + "px";
+        r.els.foot.style.left = (LY.foot.x - fw / 2) + "px";
+        r.els.foot.style.top = LY.foot.y + "px";
+        r.els.foot.style.opacity = r.footOn ? "1" : "0";
+        r.els.foot.style.pointerEvents = r.footOn ? "auto" : "none";
+      }
+    }
+    orbRevDraw(ts, LY, rK, pull);
+  }
+  /* The full-stage canvas pass: wide ring, dots and their names, the amend
+   * ring-pulse, and the sparks that feed the pattern. */
+  function orbRevDraw(ts, LY, rK, pull) {
+    const o = L.orb, r = o.rev;
+    if (!r || !r.cv) return;
+    if (r.cv.width !== Math.round(J.stage.clientWidth * DPR)) orbRevSizeCv();
+    const g = r.cv.__g || (r.cv.__g = r.cv.getContext("2d"));
+    const p = J.paint || {};
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const anyDot = r.ns.some((n) => o.sats[n] && !o.sats[n].gone) || r.plaqueDot;
+    if (anyDot) {
+      const G = r.lastG || { rxR: 138, ryR: 138 * REV_SQ, c: 0 };
+      const rxE = (138 + (G.rxR - 138) * r.K) * rK;
+      const ryE = (138 * REV_SQ + (G.ryR - 138 * REV_SQ) * r.K) * rK;
+      const tl = REV_TILT * (1 - r.K);
+      const cxE = o.nodeStage.x + r.swayF + G.c * r.K * (1 - pull);
+      g.save();
+      g.translate(cxE, o.nodeStage.y);
+      g.rotate(tl);
+      g.strokeStyle = pcss(p.ink2, 0.11);
+      g.lineWidth = 1;
+      g.beginPath(); g.ellipse(0, 0, rxE, ryE, 0, 0, 7); g.stroke();
+      g.restore();
+    }
+    const ink = pcss(p.ink2, 1);
+    const dots = [...r.ns.map((n) => ({ key: n, s: o.sats[n] })), ...(r.plaqueDot ? [{ key: "p", s: r.plaqueDot }] : [])];
+    for (const { key, s } of dots) {
+      if (!s || s.gone || !r.dotP[key]) continue;
+      const [x, y, sn] = r.dotP[key];
+      if (r.rePulseT && key === r.rePulseN && ts - r.rePulseT < 900) {
+        const pr = (ts - r.rePulseT) / 900;
+        g.beginPath(); g.arc(x, y, 8 + pr * 22, 0, 7);
+        g.strokeStyle = pcss(p.ink2, (1 - pr) * 0.4);
+        g.lineWidth = 1.2;
+        g.stroke();
+      }
+      let rr = 3;
+      if (s.anim) {
+        const t = s.animT || 0;
+        if (s.anim.dir > 0) rr = t < 0.3 ? 3 + 2.5 * (t / 0.3) : t < 0.55 ? 5.5 * (1 - (t - 0.3) / 0.25) : 0;
+        else rr = t < 0.55 ? 0 : 5.5 * Math.min(1, (t - 0.55) / 0.3);
+      } else if ((s.k ?? 0) >= 1) rr = 0;
+      else if ((s.k ?? 0) <= 0 && r.K > 0.5) rr = 3.5;
+      if (rr <= 0) continue;
+      const depth = sn * (1 - r.K);
+      g.save();
+      g.globalAlpha = depth < -0.12 ? 0.3 : 1;
+      g.beginPath(); g.arc(x, y, rr, 0, 7);
+      g.fillStyle = ink;
+      g.fill();
+      const name = key === "p" ? "" : (o.recs[key]?.title ?? "");
+      const onEntry = x > o.nodeStage.x + r.swayF;
+      const thr = onEntry ? 0.7 : 0.15, ramp = onEntry ? 0.25 : 0.3;
+      const labA = Math.max(0, Math.min(1, (sn - thr) / ramp)) * Math.max(0, 1 - r.K * 1.4);
+      if (labA > 0.02 && name) {
+        g.globalAlpha = labA;
+        g.font = "italic 600 13px Lora, serif";
+        g.textAlign = "left";
+        g.textBaseline = "middle";
+        g.shadowColor = pcss(p.ts1, 1);
+        g.shadowBlur = 8;
+        g.fillStyle = ink;
+        g.fillText(name, x + 12, y);
+        g.shadowBlur = 0;
+      }
+      g.restore();
+    }
+    // sparks — each role feeds the pattern down its own bowed curve
+    if (r.phase === "reading" && !o.collapse && !r.orbitCatch && r.K > 0.6 && r.plaqueK > 0.6) {
+      const pb = r.curB.p;
+      if (pb && LY.plq) {
+        g.fillStyle = ink;
+        const N = r.ns.length;
+        r.ns.forEach((n, i) => {
+          const cb = r.curB[n], B = LY.boxes[n];
+          const s = o.sats[n];
+          if (!cb || !B || !s || (s.k ?? 0) < 0.99) return;
+          const mid = (N - 1) / 2;
+          const tx = pb.x + LY.plq.w * (0.5 + (i - mid) * 0.18) + r.swayF, ty = pb.y - 4;
+          let sx, sy;
+          if (i < mid) { sx = cb.x + B.w + 8 + r.swayF; sy = cb.y + B.h * 0.6; }
+          else if (i > mid) { sx = cb.x - 8 + r.swayF; sy = cb.y + B.h * 0.6; }
+          else { sx = cb.x + B.w / 2 + r.swayF; sy = cb.y + B.h + 6; }
+          const center = i === mid;
+          const c1x = center ? sx : sx + (tx - sx) * 0.55, c1y = center ? sy + 50 : sy;
+          const c2x = tx, c2y = ty - Math.max(50, (ty - sy) * 0.4);
+          for (let k2 = 0; k2 < 2; k2++) {
+            const tp = ((ts / 2100) + i * 0.31 + k2 * 0.5) % 1, u = 1 - tp;
+            const qx = u * u * u * sx + 3 * u * u * tp * c1x + 3 * u * tp * tp * c2x + tp * tp * tp * tx;
+            const qy = u * u * u * sy + 3 * u * u * tp * c1y + 3 * u * tp * tp * c2y + tp * tp * tp * ty;
+            g.globalAlpha = Math.sin(Math.PI * tp) * 0.4;
+            g.beginPath(); g.arc(qx, qy, 1.6, 0, 7); g.fill();
+          }
+        });
+        g.globalAlpha = 1;
+      }
+    }
+  }
+
   /* A replayed capture wears the AUTHORIZED presentation: the same entity
    * card the review shows, built by the shared renderer from the captured
    * fields. Values are verbatim by construction, so they mark as the
@@ -1809,11 +3203,12 @@
     }
   }
 
-  /* Knot y follows the reference: first at nodeY+98, then every 46px; the
-   * big authorize knot takes the next slot without consuming it. */
+  /* Message dots retired (Michael 2026-08-28): the thread no longer counts
+   * turns. Only the big authorize knot lands here — card-bound knots (the
+   * wall's, the review's) have their own paths. */
   function pushKnot(big) {
-    const n = big ? L.knotN + 1 : ++L.knotN;
-    L.knots.push([NY(L.idx) + 52 + n * 46, big]);
+    if (!big) return;
+    L.knots.push([NY(L.idx) + 52 + (L.knotN + 1) * 46, big]);
   }
 
   /**
@@ -1934,7 +3329,7 @@
    * (first run on a cold font cache, i.e. every new Windows install). Bump
    * the generation when fonts settle so every cache recomputes once. */
   let fontGen = 0;
-  document.fonts?.ready?.then(() => { fontGen++; }).catch(() => {});
+  document.fonts?.ready?.then(() => { fontGen++; layoutHangs(); }).catch(() => {});
 
   /* Greedy word-wrap against the current ctx font; cached by the caller. */
   function wrapLines(g, text, maxW) {
@@ -2017,8 +3412,19 @@
     const tX = right ? cx + dx : cx + dx + 300;
     const ink = pcss(plerp(p.lab2, p.ink2, q), mix(0.6, 1) * dim);
     const halo = pcss(plerp(p.ts3, p.ts1, q), bloom);
+    // Satellite sessions: the name glides STRAIGHT UP from its shoulder —
+    // above the orbit's reach, keeping its own x (Michael: "just up, not up
+    // and center") — while capture needs the room, and comes home after the
+    // absorption (handoff 4; slow on purpose, the thinking beat covers it).
+    const so = J.sess && L.orb ? L.orb.nameP : 0;
+    const sq = so * so * (3 - 2 * so);
     w._t.forEach((ln, i) => {
-      haloText(lg, ln, tX, top + lineH * (i + 0.5), ink, halo, mix(3, 24), mix(2, 12));
+      let y2 = top + lineH * (i + 0.5);
+      if (sq > 0.001) {
+        const ty0 = ny - 108 - (w._t.length * lineH) / 2;
+        y2 += (ty0 + lineH * (i + 0.5) - y2) * sq;
+      }
+      haloText(lg, ln, tX, y2, ink, halo, mix(3, 24), mix(2, 12));
     });
     // Time and caption belong to the risen state — they arrive with it.
     const a = bloom * q;
@@ -2210,6 +3616,7 @@
     wrap.style.maxWidth = "400px";
     wrap.innerHTML = `<div class="br7-review">${parts.join("")}</div>`;
     box.appendChild(wrap);
+    dockCardsIn(wrap); // sister/clipping cards dock to the string here too
     box.scrollTop = box.scrollHeight;
 
     wrap.querySelectorAll("[data-alt]").forEach((b) =>
@@ -2348,6 +3755,7 @@
       resetButton(ctx) +
       `<button class="br7-act accent" data-continue>${ctx.esc(t("braid_continue"))}</button></div>`;
     box.appendChild(wrap);
+    dockCardsIn(wrap); // sister/clipping cards dock to the string here too
     box.scrollTop = box.scrollHeight;
     if (hasRecord) {
       wrap.querySelector("[data-whisper]").addEventListener("click", toggleHist);
@@ -2396,9 +3804,42 @@
   }
 
   const inlineSurface = {
-    say(text, anchor) {
+    say(text, anchor, kind) {
       clearThink();
       if (anchor) inlineMsg("note", L.ctx.t("anchor_label"));
+      if (kind === "nudge") {
+        // An editor's pencil note in the margin — never an error state.
+        const d = inlineMsg("say", text);
+        if (d) d.classList.add("br7-news-note");
+        return;
+      }
+      if (kind === "suggestions") {
+        // Typeset alternatives: tapping one sets the composer — still the
+        // client's to edit and send; the composer IS the editable slot.
+        const box = q7(".br7-msgs");
+        if (box) {
+          const parts = text.split(/^\S[^:]*:\s*/).pop().split(" · ");
+          const d = document.createElement("div");
+          d.className = "br7-news-sugs";
+          for (const h of parts) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "br7-news-sug";
+            b.textContent = h;
+            b.addEventListener("click", () => {
+              const inp = q7(".br7-input");
+              if (!inp || inp.disabled) return;
+              inp.value = h;
+              autosize(inp);
+              inp.focus({ preventScroll: true });
+            });
+            d.appendChild(b);
+          }
+          box.appendChild(d);
+          pinBottom(box);
+          return;
+        }
+      }
       inlineMsg("say", text, L.ctx.prose?.(text)); // renders emphasis, keeps the words
     },
     note(text) {
@@ -2433,6 +3874,23 @@
         return;
       }
       L.firstReview = false;
+      // Interview nodes: with room, the draft presents as the expanded
+      // constellation (handoff 5, unified across the interview — entities,
+      // clippings, sliced objects). A narrow stage or reduced motion keeps
+      // the in-column review (entity nodes sync their circling dots beside
+      // it).
+      if ((payload.draft || payload.mode === "candidates") && REV_NODES.has(L.node?.id)) {
+        if (L.orb?.rev || orbRevGate()) {
+          L.review = { payload, currentText: payload.candidates?.[0] ?? "", edited: false };
+          L.editing = false;
+          L.composerMode = "answer";
+          inlineCompose(false);
+          q7(".br7-msgs")?.querySelector("[data-review]")?.remove();
+          orbRevPresent(payload);
+          return;
+        }
+        if (ORB_NODES.has(L.node?.id) && payload.draft) orbReview(payload.draft);
+      }
       L.review = { payload, currentText: payload.candidates[0] ?? "", edited: false };
       L.editing = false;
       L.composerMode = "answer";
@@ -2440,111 +3898,127 @@
       buildInlineReview();
     },
     done(outcome) {
-      if (outcome === "authorized") inlineSeal();
-      else inlineMsg("note", L.ctx.t("session_saved", outcome));
-    },
-    /* Atomic capture card: labeled inputs and chip actions instead of a judged
-     * conversation turn. The card replaces the composer while it is live; the
-     * user's words go to the engine verbatim and come back as the transcript. */
-    form(payload) {
-      clearThink();
-      inlineCompose(false);
-      const box = q7(".br7-msgs");
-      if (!box) return;
-      const t = L.ctx.t;
-      const esc = L.ctx.esc;
-      const d = document.createElement("div");
-      d.className = "br7-card";
-      let inner = "";
-      if (payload.heading) inner += `<div class="br7-card-eyebrow">${esc(payload.heading)}</div>`;
-      if (payload.title) inner += `<div class="br7-card-title">${esc(payload.title)}</div>`;
-      for (const f of payload.fields ?? []) {
-        inner += `<label class="br7-card-field"><span>${esc(f.label)}</span>`
-          + `<textarea data-fid="${esc(f.id)}" rows="2">${esc(f.value ?? "")}</textarea></label>`;
-      }
-      const chips = (payload.actions ?? [])
-        .map((a) => `<button type="button" class="br7-act" data-chip="${esc(a.id)}">${esc(a.label)}</button>`)
-        .join("");
-      const submit = (payload.fields ?? []).length
-        ? `<button type="button" class="br7-act accent" data-card-submit>${esc(t("form_done"))}</button>`
-        : "";
-      inner += `<div class="br7-card-actions">${chips}${submit}</div>`;
-      d.innerHTML = inner;
-      const finish = (action, fields) => {
-        if (d.dataset.sent) return;
-        d.dataset.sent = "1";
-        L.ctx.voice?.sent?.(); // a dictation turn in a field went with the card
-        L.ctx.wsSend({ type: "form_result", action, fields });
-        // The editable card becomes the authorized-presentation card in
-        // place — the live chat then reads exactly like the replayed one.
-        if (fields && payload.heading && (payload.fields ?? []).length) {
-          const nm = /(\d+)\/(\d+)/.exec(payload.heading ?? "");
-          const c = {
-            title: payload.title,
-            heading: payload.heading,
-            n: nm ? Number(nm[1]) : 1,
-            fields: (payload.fields ?? [])
-              .map((f) => ({ label: f.label, value: (fields[f.id] ?? "").trim() }))
-              .filter((f) => f.value),
-          };
-          const pretty = captureCardEl(c, L.ctx, L.node?.id);
-          if (pretty) { d.replaceWith(pretty); pinBottom(q7(".br7-msgs")); return; }
-        }
-        d.querySelectorAll("textarea,button").forEach((el) => { el.disabled = true; });
-        d.classList.add("is-sent");
-      };
-      d.addEventListener("click", (e) => {
-        const chip = e.target.closest?.("[data-chip]");
-        if (chip) { finish(chip.dataset.chip, undefined); return; }
-        if (e.target.closest?.("[data-card-submit]")) {
-          const fields = {};
-          d.querySelectorAll("textarea[data-fid]").forEach((ta) => { fields[ta.dataset.fid] = ta.value.trim(); });
-          finish("submit", fields);
-        }
-      });
-      // Focusing a field points an ALREADY-RUNNING dictation at it — the mic
-      // starts only by its own button, never as a side effect of focus.
-      if (L.ctx.voice?.enabled?.()) {
-        d.addEventListener("focusin", (e) => {
-          const ta = e.target.closest?.("textarea[data-fid]");
-          if (ta && L.ctx.voice.active?.()) L.ctx.voice.start(ta);
-        });
-      }
-      box.appendChild(d);
-      pinBottom(box);
-      const first = d.querySelector("textarea");
-      if (first) setTimeout(() => { if (L.open) first.focus({ preventScroll: true }); }, 480);
+      if (outcome === "authorized") {
+        // The field review runs its own seal ceremony and calls the chat
+        // seal only after the absorption lands.
+        if (L.orb?.rev) orbRevSealDone();
+        else { orbAuthorize(); inlineSeal(); }
+      } else inlineMsg("note", L.ctx.t("session_saved", outcome));
     },
     /* Slots-mode live card: one clipping per story, keyed by n, updating in
      * place as its slots fill — frozen (drop cap and all) when complete. */
     cardState(state) {
+      // Named nodes capture as satellites (handoff 4): frameless words beside
+      // the node, docking to orbit — never cards, never thread knots.
+      if (ORB_NODES.has(L.node?.id)) return orbCardState(state);
       const box = q7(".br7-msgs");
       if (!box) return;
-      const card = {
-        title: state.values.headline ?? "",
-        heading: state.heading,
-        n: state.n,
-        count: state.count,
-        fields: [
-          { label: "body", value: state.values.body ?? "" },
-          { label: "feeling", value: state.values.feeling ?? "" },
-        ],
-      };
-      const fresh = erClippingEl(card, L.ctx);
-      if (!fresh) return;
-      if (!state.complete) {
-        fresh.removeAttribute("data-frozen");
-        fresh.classList.add("is-filling");
-        if (!card.title) {
-          const hl = fresh.querySelector(".br7-news-hl");
-          if (hl) { hl.textContent = state.heading; hl.classList.add("is-pending"); }
+      const t = L.ctx.t;
+      const esc = L.ctx.esc;
+      const started = Boolean((state.values.body ?? "").trim() || (state.title ?? "").trim());
+      let fresh;
+      if (!started) {
+        // The waiting frame: a place held open — a choice, not a debt.
+        fresh = document.createElement("article");
+        fresh.className = "br7-news-clip br7-news-wait";
+        const noteKey = { early_recollections: "er_harvest", role_models: "rm_harvest", favorite_media: "media_harvest" }[L.node?.id];
+        const harvest = noteKey && (state.done ?? 0) >= state.count - 1
+          ? `<span class="br7-news-harvest">${esc(t(noteKey))}</span>` : "<span></span>";
+        fresh.innerHTML =
+          `<div class="br7-news-eyebrow">${esc(t("news_wait_eyebrow", state.heading.split("/")[0].trim()))}</div>`
+          + `<div class="br7-news-ghostline"></div><div class="br7-news-ghostline"></div><div class="br7-news-ghostline"></div>`
+          + `<div class="br7-news-waitfoot"><button type="button" class="br7-news-act" data-wait-skip>${esc(t("braid_skip_step"))}</button>${harvest}</div>`;
+        fresh.querySelector("[data-wait-skip]").addEventListener("click", () => {
+          if (!L.open || L.closing) return;
+          if (!L.ctx.wsSend({ type: "answer", text: "/skip" })) return inlineConnLost();
+          inlineMsg("user", t("braid_skip_step"));
+        });
+      } else if (L.node?.id === "early_recollections") {
+        const card = {
+          title: state.values.headline ?? "",
+          heading: state.heading,
+          n: state.n,
+          count: state.count,
+          fields: [
+            { label: "body", value: state.values.body ?? "" },
+            { label: "feeling", value: state.values.feeling ?? "" },
+          ],
+        };
+        fresh = erClippingEl(card, L.ctx);
+        if (!fresh) return;
+        if (!state.complete) {
+          fresh.removeAttribute("data-frozen");
+          fresh.classList.add("is-filling");
+          if (!card.title) {
+            // The ghost headline slot — tomorrow's, in the display cut.
+            const hl = fresh.querySelector(".br7-news-hl");
+            if (hl) { hl.textContent = t("er_slotghost"); hl.classList.add("is-ghost"); }
+          }
         }
+      } else {
+        // Named nodes: the sister card fills itself — gallery label for the
+        // models, catalog card for the favorites — via the shared renderer.
+        const v = state.values;
+        let frag;
+        if (L.node?.id === "favorite_media") {
+          frag = { media: [{ title: state.title ?? "", named_order: state.n, attractions: v.attractions ? [v.attractions] : [] }] };
+        } else {
+          frag = { models: [{
+            name: state.title ?? "",
+            named_order: state.n,
+            descriptors: v.admire ? [{ text: v.admire, spoken_order: 1 }] : [],
+            similarities: v.same ? [v.same] : [],
+            differences: v.different ? [v.different] : [],
+          }] };
+        }
+        fresh = document.createElement("div");
+        fresh.className = "br7-capture";
+        fresh.innerHTML = L.ctx.renderFields(frag, Object.values(v).filter(Boolean), [], { playbook: L.node?.id, total: state.count });
+        if (!state.complete) fresh.classList.add("is-filling");
+        // Frozen means frozen once: without the mark, every wall re-push of a
+        // complete card would replay the freeze (and its whisper).
+        else fresh.dataset.frozen = "";
+        const inner = fresh.querySelector(".br7-gal, .br7-cat");
+        if (inner && !state.complete) inner.classList.add("is-filling");
       }
       fresh.dataset.cardN = String(state.n);
-      const prev = box.querySelector(`[data-card-n="${state.n}"]`);
-      if (prev) prev.replaceWith(fresh);
-      else { box.appendChild(fresh); pushKnot(false); }
-      pinBottom(box);
+      // Mount on the string wall when the stage has room (handoff state 20);
+      // the chat column stays the narrow-viewport fallback.
+      const host = hangHost();
+      const row = host ? hangRowFor(host, state.n) : null;
+      const prev = row ? row.firstElementChild
+        : box.querySelector(`[data-card-n="${state.n}"]`);
+      const froze = state.complete && prev && !prev.hasAttribute("data-frozen");
+      if (froze) fresh.classList.add("is-freezing"); // one-shot going-to-print
+      if (row) {
+        row.replaceChildren(fresh);
+        box.querySelector(`[data-card-n="${state.n}"]`)?.remove(); // stale fallback copy
+      } else {
+        L.hangs?.querySelector(`.br7-hangrow[data-n="${state.n}"]`)?.remove();
+        if (prev) prev.replaceWith(fresh);
+        else box.appendChild(fresh);
+      }
+      L.newsEls ??= {};
+      L.newsKnots ??= {};
+      L.newsEls[state.n] = fresh.querySelector?.(".br7-gal, .br7-cat, .br7-news-clip") ?? fresh;
+      if (fresh.classList.contains("br7-news-clip")) L.newsEls[state.n] = fresh;
+      // Knot lifecycle: no dot while waiting; an open pigment ring once the
+      // story is kept; filled at freeze. Doneness needs no counter.
+      if (started && L.newsKnots[state.n] == null) {
+        const nn = ++L.knotN;
+        L.newsKnots[state.n] = L.knots.length;
+        L.knots.push([NY(L.idx) + 52 + nn * 46, false, state.complete ? "pig" : "ring"]);
+      }
+      const ki = L.newsKnots[state.n];
+      if (state.complete && ki != null && L.knots[ki]) L.knots[ki][2] = "pig";
+      if (froze) {
+        const goneKey = { role_models: "rm_gone_print", favorite_media: "media_gone_print" }[L.node?.id] ?? "er_gone_print";
+        inlineMsg("note", t(goneKey));
+      }
+      if (row) {
+        layoutHangs();
+        requestAnimationFrame(layoutHangs); // heights settle after paint
+      } else pinBottom(box);
     },
     closed() {
       if (!L.open || L.closing) return;
@@ -2568,6 +4042,12 @@
     L.idx = j;
     L.knots = [];
     L.knotN = 0;
+    L.newsKnots = {};
+    L.newsEls = {};
+    L.hangs?.remove();
+    L.hangs = null;
+    if (L.orb) { orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    if (J.stage) { J.stage.style.cursor = ""; delete J.stage.dataset.orbup; }
     L.review = null;
     L.editing = false;
     L.composerMode = "answer";
@@ -2661,8 +4141,7 @@
             if (e.card) {
               const d = captureCardEl(e.card, ctx, node.id);
               const box = q7(".br7-msgs");
-              if (box && d) { box.appendChild(d); pinBottom(box); }
-              pushKnot(false); // one submission, one knot — same as live
+              if (box && d) { box.appendChild(d); pinBottom(box); dockCard(d.classList.contains("br7-capture") ? (d.firstElementChild ?? d) : d); }
               continue;
             }
             const d = inlineMsg(e.speaker === "user" ? "user" : "say", e.text);
@@ -2701,6 +4180,12 @@
     }
     L.knots = [];
     L.knotN = 0;
+    L.newsKnots = {};
+    L.newsEls = {};
+    L.hangs?.remove();
+    L.hangs = null;
+    if (L.orb) { orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    if (J.stage) { J.stage.style.cursor = ""; delete J.stage.dataset.orbup; }
     L.reviewing = false;
     L.firstReview = false;
     const chat = q7(".br7-chat"), comp = q7(".br7-comp"), tp = q7(".br7-tpanel");
@@ -2729,6 +4214,12 @@
     L.firstReview = false;
     L.knots = [];
     L.knotN = 0;
+    L.newsKnots = {};
+    L.newsEls = {};
+    L.hangs?.remove();
+    L.hangs = null;
+    if (L.orb) { orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    if (J.stage) { J.stage.style.cursor = ""; delete J.stage.dataset.orbup; }
     J.sess = false;
     J.sx = 0;
   }
@@ -3298,7 +4789,7 @@
     /** Close any live inline session (ws included) — called by the app when
      * the braid stops being the active journey surface. */
     abortSession() { if (L.open) inlineAbort(); },
-    _debug: () => ({ raf: J.raf, sOpen: S.open, lOpen: L.open, sess: J.sess, sx: J.sx, focus: J.focus, status: J.status.join(","), knots: L.knots.length, syncs: J._syncs || 0, syncSkips: J._syncSkips || 0, merge: Boolean(J.merge), pendingNext: J.pendingNext, hov: J.hovOn, hovK: J.hovK, nameP: J.nameP, ov: J.ov, ovWake: J.ovWake, ovKind: J.ovKind, ovHold: ovHold(), wake: !!J.wake, think: !!J.think, sat: J.sat ? (J.sat.offT ? "fading" : "on") : null, thinkIdx: J.think && J.ctx ? (J.think.i + Math.floor(Math.max(0, (performance.now() - J.think.t0) / 2000))) % J.ctx.t("braid_think_pool").length : null }),
+    _debug: () => ({ orb: L.orb ? { nameP: +L.orb.nameP.toFixed(3), nameUp: L.orb.nameUp, base: +L.orb.base.toFixed(3), sats: Object.keys(L.orb.sats), phases: Object.values(L.orb.sats).map((s2) => s2.phase), rev: L.orb.rev ? { K: +L.orb.rev.K.toFixed(3), phase: L.orb.rev.phase, launchMul: +L.orb.rev.launchMul.toFixed(2), catch: L.orb.rev.orbitCatch, launched: L.orb.rev.ns.map((n2) => Boolean(L.orb.sats[n2]?.launch)), ks: L.orb.rev.ns.map((n2) => +(L.orb.sats[n2]?.k ?? -1).toFixed(2)), angles: L.orb.rev.ns.map((n2) => +(L.orb.sats[n2]?.angle ?? 0).toFixed(2)) } : null } : null, raf: J.raf, sOpen: S.open, lOpen: L.open, sess: J.sess, sx: J.sx, focus: J.focus, status: J.status.join(","), knots: L.knots.length, syncs: J._syncs || 0, syncSkips: J._syncSkips || 0, merge: Boolean(J.merge), pendingNext: J.pendingNext, hov: J.hovOn, hovK: J.hovK, nameP: J.nameP, ov: J.ov, ovWake: J.ovWake, ovKind: J.ovKind, ovHold: ovHold(), wake: !!J.wake, think: !!J.think, sat: J.sat ? (J.sat.offT ? "fading" : "on") : null, thinkIdx: J.think && J.ctx ? (J.think.i + Math.floor(Math.max(0, (performance.now() - J.think.t0) / 2000))) % J.ctx.t("braid_think_pool").length : null }),
     _frame: (ts) => { if (J.loop) J.loop(ts); },
   };
 })();

@@ -860,7 +860,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "extract",
-            "task": "Structure the recollections in the order told — the three asked for, plus any extra story the user offered and asked to keep. For each: the feeling, the approved headline, and the headline's main verb. Feelings and headlines come only from the transcript: the feeling must be one the user actually named (null when none was named — never substitute a scene phrase or a thought), and the headline must be wording the user approved in conversation (null when a story never received one — never compose one yourself).\n",
+            "task": "Structure the recollections in the order told — the three asked for, plus any extra story the user offered and asked to keep. For each: the full story, the feeling, the approved headline, and the headline's main verb. The story is the user's own telling, copied verbatim from the transcript message where they told it — never trimmed, never paraphrased, never merged with the interviewer's words. Feelings and headlines come only from the transcript: the feeling must be one the user actually named (null when none was named — never substitute a scene phrase or a thought), and the headline must be wording the user approved in conversation (null when a story never received one — never compose one yourself).\n",
             "model_tier": "small",
             "temperature": 0.2,
             "output_schema": {
@@ -877,6 +877,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
                     "type": "object",
                     "required": [
                       "order",
+                      "story",
                       "scene_phrases",
                       "feeling",
                       "headline",
@@ -885,6 +886,14 @@ export const PLAYBOOKS: Record<string, Playbook> =
                     "properties": {
                       "order": {
                         "type": "integer"
+                      },
+                      "story": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "x-verbatim": true,
+                        "description": "The user's own telling, verbatim from the message where they told it. Null only in records made before this field existed."
                       },
                       "scene_phrases": {
                         "type": "array",
@@ -1002,6 +1011,9 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "Do not interpret or classify anything during the conversation; collect only."
         ],
         "form": {
+          "mode": "slots",
+          "named": true,
+          "wall": true,
           "entity_label": "Favorite",
           "entity_label_i18n": {
             "ru": "Фаворит"
@@ -1021,11 +1033,15 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "fewer_prompt_i18n": {
             "ru": "Двух фаворитов достаточно — третий поможет, если вспомнится. Есть ещё что-то, к чему ты возвращаешься? Если нет — пойдём дальше."
           },
-          "fields": [
+          "wait_note": "Two favorites are enough.",
+          "wait_note_i18n": {
+            "ru": "Двух фаворитов достаточно."
+          },
+          "slots": [
             {
               "id": "attractions",
-              "label": "What do you like about it? What attracts you to it?",
-              "label_i18n": {
+              "prompt": "What do you like about it? What attracts you to it?",
+              "prompt_i18n": {
                 "ru": "Что тебе в этом нравится? Что притягивает?"
               }
             }
@@ -1949,6 +1965,9 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "If a painful memory surfaces, acknowledge it with care, do not probe it here, and remind the user they can skip or pause at any time."
         ],
         "form": {
+          "mode": "slots",
+          "named": true,
+          "wall": true,
           "entity_label": "Model",
           "entity_label_i18n": {
             "ru": "Модель"
@@ -1958,25 +1977,33 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "more_prompt_i18n": {
             "ru": "Записано! А кем ещё ты восхищался в те годы?"
           },
-          "fields": [
+          "fewer_prompt": "The method works best with three — anyone else at all? A character from a book or a cartoon counts too. If not, we'll go on with what we have.",
+          "fewer_prompt_i18n": {
+            "ru": "Метод лучше всего работает с тремя — есть ещё кто-нибудь? Герой книги или мультфильма тоже считается. Если нет — пойдём дальше с тем, что есть."
+          },
+          "wait_note": "Two can carry it, if a third won't come.",
+          "wait_note_i18n": {
+            "ru": "Двое тоже справятся, если третий не вспомнится."
+          },
+          "slots": [
             {
               "id": "admire",
-              "label": "What did you admire about them — what were they like, through your eyes back then?",
-              "label_i18n": {
+              "prompt": "What did you admire about them — what were they like, through your eyes back then?",
+              "prompt_i18n": {
                 "ru": "Чем ты восхищался — какими они были тогда, твоими глазами?"
               }
             },
             {
               "id": "same",
-              "label": "How are you similar to them?",
-              "label_i18n": {
+              "prompt": "How are you similar to them?",
+              "prompt_i18n": {
                 "ru": "В чём ты на них похож?"
               }
             },
             {
               "id": "different",
-              "label": "How are you different from them?",
-              "label_i18n": {
+              "prompt": "How are you different from them?",
+              "prompt_i18n": {
                 "ru": "А в чём вы разные?"
               }
             }

@@ -10,7 +10,7 @@ import { buildJourney, profilePrefix, type PlaybookSource } from "./journey.ts";
 import { MAP_NODES } from "./map.ts";
 import {
   authorizeLanguage, compiledPrompts, playbookPurpose, runInduce, stageOpening,
-  type CardState, type FormPayload, type FormResult, type ReviewAction, type SessionIO, type SessionLang,
+  type CardState, type ReviewAction, type SessionIO, type SessionLang,
 } from "./engine.ts";
 import {
   manualFormSchema, manualWarnings, verbatimSource, loadExchange, buildManualSession, reconstructManualAnswers,
@@ -456,7 +456,6 @@ wss.on("connection", (ws, req) => {
 
   const pendingAsks: { resolve: (s: string) => void; reject: (e: Error) => void }[] = [];
   const pendingReviews: { resolve: (a: ReviewAction) => void; reject: (e: Error) => void }[] = [];
-  const pendingForms: { resolve: (r: FormResult) => void; reject: (e: Error) => void }[] = [];
   let open = true;
 
   ws.on("message", (data) => {
@@ -465,9 +464,6 @@ wss.on("connection", (ws, req) => {
       fields?: Record<string, string>;
     };
     if (msg.type === "answer") pendingAsks.shift()?.resolve(msg.text ?? "");
-    else if (msg.type === "form_result") {
-      pendingForms.shift()?.resolve({ action: msg.action ?? "submit", fields: msg.fields });
-    }
     else if (msg.type === "review_action") {
       // Mid-amend-conversation the engine awaits an *answer*; a surface that
       // still sends its notes as feedback (the modal's amend box) must keep
@@ -490,7 +486,6 @@ wss.on("connection", (ws, req) => {
     const err = new Error("client disconnected");
     while (pendingAsks.length) pendingAsks.shift()?.reject(err);
     while (pendingReviews.length) pendingReviews.shift()?.reject(err);
-    while (pendingForms.length) pendingForms.shift()?.reject(err);
   });
 
   const send = (payload: Record<string, unknown>) => {
@@ -498,7 +493,7 @@ wss.on("connection", (ws, req) => {
   };
 
   const io: SessionIO = {
-    say: (t) => send({ type: "say", text: t }),
+    say: (t, kind) => send({ type: "say", text: t, ...(kind ? { kind } : {}) }),
     sayAnchor: (t) => send({ type: "say", text: t, anchor: true }),
     note: (t) => send({ type: "note", text: t }),
     ask: (prompt) =>
@@ -512,17 +507,10 @@ wss.on("connection", (ws, req) => {
         send({ type: "review", payload });
       }),
     // The capability handshake: cards go only to a surface that declared it
-    // renders them — absent that, the engine sees no io.form and keeps the
-    // classic interview regardless of flags.
+    // renders them — absent that, the engine keeps the classic interview
+    // regardless of flags.
     ...(url.searchParams.get("cards") === "1"
-      ? {
-          form: (payload: FormPayload) =>
-            new Promise<FormResult>((resolve, reject) => {
-              pendingForms.push({ resolve, reject });
-              send({ type: "form", payload });
-            }),
-          cardState: (state: CardState) => send({ type: "card_state", state }),
-        }
+      ? { cardState: (state: CardState) => send({ type: "card_state", state }) }
       : {}),
   };
 

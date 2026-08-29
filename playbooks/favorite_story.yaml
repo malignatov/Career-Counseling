@@ -87,10 +87,16 @@ induce:
   steps:
     - id: extract
       task: >
-        Structure the story exactly as the user told it. similarity_to_self
-        records only what the user answered to the bridge question — null when
-        they declined or it was never asked. Never infer the similarity
-        yourself.
+        Structure the story exactly as the user told it. Name the protagonist
+        properly: when the user refers to the hero only by pronoun ("he",
+        "she"), take the name from the title they gave or from their own
+        telling — the name of the story they mention may identify its hero —
+        and never record a bare pronoun as the protagonist when the user's
+        material names them. Never invent a name the user's material does not
+        contain.
+        similarity_to_self records only what the user answered to the bridge
+        question — null when they declined or it was never asked. Never infer
+        the similarity yourself.
       model_tier: small
       temperature: 0.2
       output_schema:

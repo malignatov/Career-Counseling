@@ -49,11 +49,15 @@ elicit:
     - If a painful memory surfaces, acknowledge it with care, do not probe it
       here, and remind the user they can skip or pause at any time.
 
-  # Atomic capture (CC_FORM_CAPTURE=1 on a card-capable surface): one model at
-  # a time — a free "who?" in chat, then a card whose fields go into the
-  # transcript verbatim. The stages below remain the classic interview and the
-  # definition of what this step collects.
+  # Atomic capture, slots mode (CC_FORM_CAPTURE=1 on a card-capable surface):
+  # one model at a time, named in chat, three baked questions each — the
+  # gallery label fills itself beside the conversation, and all three frames
+  # stand on the wall from the first minute. The stages below remain the
+  # classic interview and the definition of the step.
   form:
+    mode: slots
+    named: true
+    wall: true
     entity_label: Model
     entity_label_i18n:
       ru: Модель
@@ -61,19 +65,29 @@ elicit:
     more_prompt: Noted! Who else did you admire back then?
     more_prompt_i18n:
       ru: Записано! А кем ещё ты восхищался в те годы?
-    fields:
+    fewer_prompt: The method works best with three — anyone else at all? A
+      character from a book or a cartoon counts too. If not, we'll go on with
+      what we have.
+    fewer_prompt_i18n:
+      ru: Метод лучше всего работает с тремя — есть ещё кто-нибудь? Герой книги
+        или мультфильма тоже считается. Если нет — пойдём дальше с тем, что
+        есть.
+    wait_note: Two can carry it, if a third won't come.
+    wait_note_i18n:
+      ru: Двое тоже справятся, если третий не вспомнится.
+    slots:
       - id: admire
-        label: What did you admire about them — what were they like, through
+        prompt: What did you admire about them — what were they like, through
           your eyes back then?
-        label_i18n:
+        prompt_i18n:
           ru: Чем ты восхищался — какими они были тогда, твоими глазами?
       - id: same
-        label: How are you similar to them?
-        label_i18n:
+        prompt: How are you similar to them?
+        prompt_i18n:
           ru: В чём ты на них похож?
       - id: different
-        label: How are you different from them?
-        label_i18n:
+        prompt: How are you different from them?
+        prompt_i18n:
           ru: А в чём вы разные?
     shared:
       id: shared_by_all
