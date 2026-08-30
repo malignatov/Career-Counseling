@@ -27,7 +27,13 @@ export interface ReviewPayload {
 
 export type ReviewAction =
   | { action: "authorize"; value?: string }
-  | { action: "feedback"; text: string }
+  /** `path` makes the feedback a FENCED amend: no conversation — the note is
+   * the directive and only that path may change (the reading surface's
+   * per-chunk "Change this part"). */
+  | { action: "feedback"; text: string; path?: string }
+  /** The pencil: a direct, schema-checked set of one field — the user's own
+   * typed words land mechanically, no model in the loop. */
+  | { action: "edit_field"; path: string; value: string }
   | { action: "reprocess" };
 
 export interface SessionIO {
@@ -43,6 +49,12 @@ export interface SessionIO {
   /** Slots-mode card state: the surface renders/updates one live card per
    * entity as its slots fill. Fire-and-forget display, never awaited. */
   cardState?(state: CardState): void;
+  /** The capture-time pencil: registers a handler for direct slot edits that
+   * arrive outside the ask flow. The engine mutates, records, re-pushes. */
+  onSlotEdit?(handler: (n: number, slot: string, value: string) => void): void;
+  /** Induction fingerprint (node, step temps, input/output hashes) — the
+   * server appends it to a local log; other surfaces may ignore it. */
+  logInduce?(entry: Record<string, unknown>): void;
 }
 
 /** The live card a slots-mode capture fills beside the conversation. */
@@ -368,6 +380,9 @@ export interface ElicitResult {
   /** Testing backdoor (/simulateAuthorize): close the node immediately with a
    * schema-shaped empty object, no review. Never advertised in the UI. */
   simulated?: boolean;
+  /** Slots runs carry their collected state out, so the mechanical draft is
+   * assembled from what was captured — never re-derived by a model. */
+  formWalk?: FormWalk;
 }
 
 /** Schema-shaped empty content for a step the user chose to skip: every
@@ -591,6 +606,7 @@ function nameQuerySystem(spec: FormSpec): string {
     "names: what the user actually names, in the order mentioned, each in the user's own wording. " +
     "parents: any figure the user identifies as their own parent (mom, my father, ...). A parent never appears in names. " +
     "no_more: true ONLY when the user says they cannot think of anything else or that they have named everything. " +
+    "to_interviewer: true when the message is a question or remark addressed to the interviewer — asking an opinion, how the process works, meta-talk — rather than naming anything (with or without a question mark). A question inside their own content is NOT addressed to you. " +
     "Never invent a name. Use empty arrays when there is none."
   );
 }
@@ -600,16 +616,22 @@ function nameQuerySystem(spec: FormSpec): string {
  * carry the whole node (benched 22/24 on the small tier): classify a story
  * turn, check a headline for a verb, suggest headlines on a blank. */
 
-const SLOT_STORY_SYSTEM =
-  "The user was asked to tell one early childhood memory as a story. Classify their ONE message. Return JSON only. " +
-  "stores: true when the message tells or continues a memory (any length, any language) — it will be kept verbatim as the story. " +
-  "false for questions back, meta-talk, or saying they cannot recall. " +
-  "no_more: true ONLY when they say they cannot remember any more stories or have none left.";
+function slotStorySystem(spec: FormSpec): string {
+  const what = spec.story_hint?.trim() ?? "one early childhood memory, told as a story";
+  return (
+    `The user was asked to give: ${what}. Classify their ONE message. Return JSON only. ` +
+    "stores: true when the message gives or continues it (any length, any language) — it will be kept verbatim. " +
+    "false for questions back, meta-talk, corrections of something already recorded ('the previous headline should be…'), or saying they cannot recall one. " +
+    "no_more: true ONLY when they say they cannot think of any more or have none left. " +
+    "to_interviewer: true when the message is addressed to the interviewer — a question, a remark about the process, a correction of an earlier card — with or without a question mark. A question INSIDE their content is part of it, not addressed to you."
+  );
+}
 
 const SLOT_VERB_SYSTEM =
-  "You check ONE newspaper-style headline the user just offered. Return JSON only: {has_verb: boolean, blank: boolean}. " +
+  "You check ONE newspaper-style headline the user just offered. Return JSON only: {has_verb: boolean, blank: boolean, to_interviewer: boolean}. " +
   "has_verb: true when the headline contains a verb in any form that carries action — a finite verb, a participle used as the action, or a clear verbal predicate in any language. A purely nominal headline with no action word is false. " +
-  "blank: true ONLY when the message is not a headline at all — the user says they cannot think of one or asks for help.";
+  "blank: true ONLY when the message is not a headline at all — the user says they cannot think of one or asks for help. " +
+  "to_interviewer: true when the message (or its tail) is addressed to the interviewer rather than being the headline itself — asking your opinion ('… — what do you think'), how it works, meta-talk — with or without a question mark. A headline that merely CONTAINS a question is still a headline: to_interviewer false.";
 
 const SLOT_SUGGEST_SYSTEM =
   "The user told this early memory and cannot think of a headline. Suggest exactly three newspaper-style headlines for it, in the user's language. " +
@@ -617,6 +639,239 @@ const SLOT_SUGGEST_SYSTEM =
   'Return JSON only: {"headlines": ["...", "...", "..."]}';
 
 interface SlotStory { title?: string; values: Record<string, string>; complete: boolean }
+
+export interface FormWalk {
+  stories: SlotStory[];
+  /** The node-level shared answer ("looking at all of them together…"). */
+  shared?: string;
+  /** Parents honored as guides during naming — mechanically recorded. */
+  guides: { name: string; relationship: string; descriptors: string[] }[];
+}
+
+/** True when this exchange was produced by the slots engine — its baked
+ * prompts are verbatim constants, so their presence is the signature. */
+export function slotsExchange(pb: Playbook, exchange: ExchangeEntry[], lang?: SessionLang): boolean {
+  const spec = pb.elicit?.form;
+  if (!spec || spec.mode !== "slots") return false;
+  const first = spec.slots?.[0];
+  if (!first) return false;
+  const prompt = loc(first.prompt ?? "", first.prompt_i18n, lang);
+  return Boolean(prompt) && exchange.some((e) => e.speaker === "interviewer" && e.text === prompt);
+}
+
+/** Slot state is a pure function of the transcript (the prompts are baked
+ * constants): a user entry belongs to the slot whose prompt precedes it; a
+ * body answer counts as STORED only when the next interviewer line moved on;
+ * a headline followed by the verb nudge was the verbless first try. The same
+ * walk serves resume and the mechanical draft, so the two can never drift.
+ * One model call total: titles are re-pulled from the stored mentions. */
+export async function walkFormExchange(
+  pb: Playbook,
+  llm: LlmAdapter,
+  exchange: ExchangeEntry[],
+  lang?: SessionLang,
+): Promise<FormWalk> {
+  const spec = pb.elicit!.form!;
+  const slots = spec.slots ?? [];
+  const anchor = pb.elicit!.stages[0];
+  const entityLabel = loc(spec.entity_label, spec.entity_label_i18n, lang);
+  const morePrompt = loc(spec.more_prompt, spec.more_prompt_i18n, lang);
+  const fewerPrompt = loc(spec.fewer_prompt ?? "", spec.fewer_prompt_i18n, lang) || pick(FORM_COPY.fewer, lang);
+  const probePrompt = loc(spec.probe_prompt ?? "", spec.probe_prompt_i18n, lang) || pick(FORM_COPY.probe, lang);
+  const slotPrompt = (s: SlotSpec): string => loc(s.prompt ?? "", s.prompt_i18n, lang);
+  const suggestLead = lang?.code === "ru" ? "Может быть:" : "Maybe:";
+  const bodySlot = slots[0];
+  const firstAskId = spec.named ? "\u0000mention" : (bodySlot?.id ?? "body");
+  const sharedLabel = spec.shared ? loc(spec.shared.label, spec.shared.label_i18n, lang) : "";
+  // Parent lines are baked templates with the name up front — recover the
+  // guides mechanically by matching the constant tail.
+  const parentTails = (["en", "ru"] as const).map((c) => {
+    const t = FORM_COPY.parent[c]("\u0000");
+    return t.slice(t.indexOf("\u0000") + 1);
+  });
+  const promptKind = (text: string): string => {
+    for (const sl of (spec.named ? slots : slots.slice(1))) if (text === slotPrompt(sl)) return sl.id;
+    const last = slots[slots.length - 1];
+    if (last && (text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang) || text.startsWith(suggestLead))) return last.id;
+    if (text === morePrompt || text === fewerPrompt || text === probePrompt || text.includes(stageOpening(anchor, lang))) return firstAskId;
+    return "";
+  };
+  const stories: SlotStory[] = [];
+  const guides: FormWalk["guides"] = [];
+  let shared: string | undefined;
+  const mentions: string[] = [];
+  let cur: SlotStory | null = null;
+  let pending = "";
+  for (let i = 0; i < exchange.length; i++) {
+    const e = exchange[i];
+    if (e.edit) continue; // pencil edits replay after the walk, never as answers
+    if (e.speaker === "interviewer") {
+      if (sharedLabel && e.text === sharedLabel) { pending = "\u0000shared"; continue; }
+      let wasParent = false;
+      for (const tail of parentTails) {
+        if (tail && e.text.endsWith(tail) && e.text.length > tail.length) {
+          const nm = e.text.slice(0, e.text.length - tail.length).trim();
+          if (nm && !guides.some((g) => g.name === nm)) guides.push({ name: nm, relationship: "parent", descriptors: [] });
+          wasParent = true;
+        }
+      }
+      // The parent-honor line itself ends by asking for another name.
+      if (wasParent) { pending = firstAskId; continue; }
+      const k = promptKind(e.text);
+      if (k) pending = k;
+      continue;
+    }
+    if (pending === "\u0000shared") { shared = e.text; pending = ""; continue; }
+    if (!pending) {
+      // The enriching answer follows a model-worded question no walker can
+      // match — but it is the only unprompted user turn in an enrich
+      // capture, and it belongs to the entity whose baked slots just closed.
+      if (spec.enrich && cur && slots.every((sl) => sl.id in cur!.values) && !("enrich" in cur.values)) {
+        cur.values.enrich = e.text;
+      }
+      continue;
+    }
+    const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
+    if (pending === firstAskId) {
+      if (spec.named) {
+        // A mention counts when the flow moved on to the first slot.
+        if (nx && slots[0] && nx.text === slotPrompt(slots[0])) {
+          mentions.push(e.text);
+          cur = { values: {}, complete: false };
+          stories.push(cur);
+        }
+      } else if (nx && slots[1] && nx.text === slotPrompt(slots[1])) {
+        cur = { values: { [bodySlot.id]: e.text }, complete: false };
+        stories.push(cur);
+      }
+    } else if (cur) {
+      const last = slots[slots.length - 1];
+      const isNudged = pending === last?.id && nx
+        && nx.text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang);
+      if (!isNudged) cur.values[pending] = e.text;
+    }
+    pending = "";
+  }
+  // Named entity boundary edge: a second entity's first slot follows the
+  // SAME mention (multi-name mention) — those entities appear when the
+  // first slot's prompt repeats with no mention between. Rebuild by
+  // counting first-slot prompts directly.
+  if (spec.named) {
+    const firstPrompt = slotPrompt(slots[0]);
+    const needed = exchange.filter((e2) => e2.speaker === "interviewer" && e2.text === firstPrompt).length;
+    while (stories.length < needed) stories.push({ values: {}, complete: false });
+    // Titles are model-pulled, not derivable from text alone: re-run the
+    // extraction over the stored mentions (temp 0, tiny, idempotent).
+    const titles: string[] = [];
+    for (const m of mentions) {
+      if (titles.length >= stories.length) break;
+      try {
+        const pulled = extractJson(await llm.complete({
+          tier: "small", system: nameQuerySystem(spec), temperature: 0,
+          messages: [{ role: "user", content: m }],
+          jsonSchema: {
+            type: "object",
+            required: ["names", "parents", "no_more"],
+            properties: {
+              names: { type: "array", items: { type: "string" } },
+              parents: { type: "array", items: { type: "string" } },
+              no_more: { type: "boolean" },
+            },
+          },
+        })) as { names?: string[] };
+        for (const nm of pulled.names ?? []) if (nm.trim()) titles.push(nm);
+      } catch { /* fall through to the label fallback */ }
+    }
+    stories.forEach((st, i2) => { st.title = titles[i2] ?? `${entityLabel} ${i2 + 1}`; });
+  }
+  // Pencil edits replay over the walked state, in order — later edits win
+  // (a title edit lands after the mention re-pull, so it wins there too).
+  for (const e of exchange) {
+    if (e.speaker === "user" && e.edit) {
+      const st = stories[e.edit.n - 1];
+      if (!st) continue;
+      if (e.edit.slot === "title") st.title = e.text;
+      else if (e.edit.slot in st.values) st.values[e.edit.slot] = e.text;
+    }
+  }
+  for (const st of stories) {
+    st.complete = slots.every((sl) => sl.id in st.values)
+      && (!spec.enrich || !spec.named || "enrich" in st.values);
+  }
+  return { stories, shared, guides };
+}
+
+/** The de-LLMed entity draft: the slots captured the words per entity, so
+ * the draft is assembled, not re-derived — each answer can only land under
+ * its own label, and misattribution is structurally impossible. Steps marked
+ * skip_when_mechanical stand down; only pattern material is still induced. */
+export function mechanicalDraft(pb: Playbook, walk: FormWalk): Record<string, unknown> | null {
+  const spec = pb.elicit?.form;
+  if (!spec || spec.mode !== "slots" || walk.stories.length === 0) return null;
+  const val = (st: SlotStory, id: string): string => String(st.values[id] ?? "").trim();
+  if (pb.id === "role_models") {
+    return {
+      models: walk.stories.map((st, i) => ({
+        name: st.title ?? `Model ${i + 1}`,
+        named_order: i + 1,
+        descriptors: val(st, "admire") ? [{ text: st.values.admire, spoken_order: 1 }] : [],
+        similarities: val(st, "same") ? [st.values.same] : [],
+        differences: val(st, "different") ? [st.values.different] : [],
+      })),
+      guides: walk.guides,
+      shared_by_all: walk.shared?.trim() ? walk.shared : null,
+    };
+  }
+  if (pb.id === "favorite_media") {
+    return {
+      media: walk.stories.map((st, i) => ({
+        title: st.title ?? `Favorite ${i + 1}`,
+        named_order: i + 1,
+        medium: "other", // refined by the classify step, never re-attributed
+        attractions: [st.values.attractions, st.values.enrich]
+          .map((x) => String(x ?? "").trim()).filter(Boolean),
+      })),
+    };
+  }
+  if (pb.id === "motto") {
+    const st = walk.stories[0];
+    return {
+      motto: val(st, "saying") ? st.values.saying : "",
+      origin: val(st, "origin") ? st.values.origin : null,
+      when_it_surfaces: null,
+    };
+  }
+  if (pb.id === "early_recollections") {
+    return {
+      recollections: walk.stories.map((st, i) => ({
+        order: i + 1,
+        story: val(st, "body") ? st.values.body : null,
+        feeling: val(st, "feeling") ? st.values.feeling : null,
+        headline: val(st, "headline") ? st.values.headline : null,
+      })),
+    };
+  }
+  return null;
+}
+
+/** Folds the mechanical entities over the induced pattern material. The
+ * classify step's mediums merge into the mechanical media by title. */
+export function applyMechanical(
+  pb: Playbook,
+  mech: Record<string, unknown>,
+  draft: Record<string, unknown>,
+): Record<string, unknown> {
+  if (pb.id === "favorite_media" && Array.isArray(draft.mediums)) {
+    const map = new Map((draft.mediums as { title?: string; medium?: string }[])
+      .map((m) => [String(m.title ?? "").trim().toLowerCase(), m.medium]));
+    for (const it of (mech.media as { title: string; medium?: string }[] ?? [])) {
+      const md = map.get(it.title.trim().toLowerCase());
+      if (md) it.medium = md;
+    }
+    delete draft.mediums;
+  }
+  return { ...draft, ...mech };
+}
 
 async function runSlotsElicit(
   pb: Playbook,
@@ -647,7 +902,7 @@ async function runSlotsElicit(
   const stateOf = (n: number): CardState => ({
     n,
     count: spec.count,
-    heading: `${entityLabel} ${n}/${spec.count}`,
+    heading: spec.solo ? entityLabel : `${entityLabel} ${n}/${spec.count}`,
     title: n <= stories.length ? stories[n - 1].title : undefined,
     values: n <= stories.length ? { ...stories[n - 1].values } : {},
     complete: n <= stories.length ? stories[n - 1].complete : false,
@@ -664,101 +919,17 @@ async function runSlotsElicit(
     for (let n = 1; n <= spec.count; n++) io.cardState?.(stateOf(n));
   };
 
-  // ---- resume: the baked prompts are constants, so slot state is a pure
-  // function of the transcript. A user entry belongs to the slot whose
-  // prompt precedes it; a body answer counts as STORED only when the next
-  // interviewer line moved on to the feeling slot (rejections were followed
-  // by the probe or the fewer-line); a headline followed by the verb nudge
-  // was the verbless first try — the answer after the nudge is the one kept.
+  // ---- resume: slot state is a pure function of the transcript — the same
+  // walk that assembles the mechanical draft rebuilds it here, so resume and
+  // the draft can never drift apart (see walkFormExchange).
   const bodySlot = slots[0];
-  // For named nodes every slot has a baked prompt and entity boundaries are
-  // the first slot's ask; for story nodes the first slot's answer IS the
-  // opener/more/probe answer that classified as a story.
-  const firstAskId = spec.named ? "\u0000mention" : (bodySlot?.id ?? "body");
-  const promptKind = (text: string): string => {
-    for (const sl of (spec.named ? slots : slots.slice(1))) if (text === slotPrompt(sl)) return sl.id;
-    const last = slots[slots.length - 1];
-    if (last && (text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang) || text.startsWith(suggestLead))) return last.id;
-    if (text === morePrompt || text === fewerPrompt || text === probePrompt || text.includes(stageOpening(anchor, lang))) return firstAskId;
-    return "";
-  };
+  const guides: FormWalk["guides"] = [];
+  let sharedAnswer: string | undefined;
   if (exchange.length > 0) {
-    const mentions: string[] = [];
-    let cur: SlotStory | null = null;
-    let pending = "";
-    for (let i = 0; i < exchange.length; i++) {
-      const e = exchange[i];
-      if (e.speaker === "interviewer") {
-        const k = promptKind(e.text);
-        if (k) pending = k;
-        continue;
-      }
-      if (!pending) {
-        // The enriching answer follows a model-worded question no walker can
-        // match — but it is the only unprompted user turn in an enrich
-        // capture, and it belongs to the entity whose baked slots just closed.
-        if (spec.enrich && cur && slots.every((sl) => sl.id in cur!.values) && !("enrich" in cur.values)) {
-          cur.values.enrich = e.text;
-        }
-        continue;
-      }
-      const nx = exchange.slice(i + 1).find((x) => x.speaker === "interviewer");
-      if (pending === firstAskId) {
-        if (spec.named) {
-          // A mention counts when the flow moved on to the first slot.
-          if (nx && slots[0] && nx.text === slotPrompt(slots[0])) {
-            mentions.push(e.text);
-            cur = { values: {}, complete: false };
-            stories.push(cur);
-          }
-        } else if (nx && slots[1] && nx.text === slotPrompt(slots[1])) {
-          cur = { values: { [bodySlot.id]: e.text }, complete: false };
-          stories.push(cur);
-        }
-      } else if (cur) {
-        const last = slots[slots.length - 1];
-        const isNudged = pending === last?.id && nx
-          && nx.text === loc(last.verb_nudge ?? "", last.verb_nudge_i18n, lang);
-        if (!isNudged) cur.values[pending] = e.text;
-      }
-      pending = "";
-    }
-    // Named entity boundary edge: a second entity's first slot follows the
-    // SAME mention (multi-name mention) — those entities appear when the
-    // first slot's prompt repeats with no mention between. Rebuild by
-    // counting first-slot prompts directly.
-    if (spec.named) {
-      const firstPrompt = slotPrompt(slots[0]);
-      const needed = exchange.filter((e2) => e2.speaker === "interviewer" && e2.text === firstPrompt).length;
-      while (stories.length < needed) stories.push({ values: {}, complete: false });
-      // Titles are model-pulled, not derivable from text alone: re-run the
-      // extraction over the stored mentions (temp 0, tiny, idempotent).
-      const titles: string[] = [];
-      for (const m of mentions) {
-        if (titles.length >= stories.length) break;
-        try {
-          const pulled = extractJson(await llm.complete({
-            tier: "small", system: nameQuerySystem(spec), temperature: 0,
-            messages: [{ role: "user", content: m }],
-            jsonSchema: {
-              type: "object",
-              required: ["names", "parents", "no_more"],
-              properties: {
-                names: { type: "array", items: { type: "string" } },
-                parents: { type: "array", items: { type: "string" } },
-                no_more: { type: "boolean" },
-              },
-            },
-          })) as { names?: string[] };
-          for (const nm of pulled.names ?? []) if (nm.trim()) titles.push(nm);
-        } catch { /* fall through to the label fallback */ }
-      }
-      stories.forEach((st, i2) => { st.title = titles[i2] ?? `${entityLabel} ${i2 + 1}`; });
-    }
-    for (const st of stories) {
-      st.complete = slots.every((sl) => sl.id in st.values)
-        && (!spec.enrich || !spec.named || "enrich" in st.values);
-    }
+    const walked = await walkFormExchange(pb, llm, exchange, lang);
+    stories.push(...walked.stories);
+    guides.push(...walked.guides);
+    sharedAnswer = walked.shared;
   }
 
   if (exchange.length === 0) {
@@ -859,6 +1030,43 @@ async function runSlotsElicit(
     return null;
   };
 
+  // The pencil: a direct edit of a captured slot — the user fixes the words
+  // themselves, so the model cannot misattribute. Recorded into the exchange
+  // (marked `edit`) so resume and the mechanical draft replay it.
+  io.onSlotEdit?.((n, slot, value) => {
+    const st = stories[n - 1];
+    if (!st || !value.trim()) return;
+    if (slot === "title") {
+      if (!spec.named) return; // unnamed nodes take their identity from a slot
+      st.title = value;
+    } else {
+      if (!(slot in st.values)) return;
+      st.values[slot] = value;
+    }
+    exchange.push({ speaker: "user", text: value, edit: { n, slot } });
+    if (exchange.some((e) => e.speaker === "user")) io.onTurn?.(exchange, 0);
+    io.cardState?.(stateOf(n));
+  });
+
+  // A message addressed to the interviewer is answered, never captured — the
+  // gate is semantic (the classifiers below flag it), not punctuation: people
+  // drop the question mark. One warm line, then the baked question again.
+  const converseAside = async (userMsg: string): Promise<void> => {
+    try {
+      const raw = await llm.complete({
+        tier: "small", temperature: 0.4,
+        system: [
+          pb.elicit!.persona.trim(),
+          "The user's last message is a question or remark addressed to you, not an answer. Reply with ONE short, warm, honest sentence in the user's language. Never analyze them, never invent facts about their life, never ask a question of your own — the application re-asks its own question after you.",
+          lang ? `Write in ${lang.instruction}.` : "",
+        ].filter(Boolean).join("\n\n"),
+        messages: [{ role: "user", content: userMsg }],
+      });
+      const line = raw.trim();
+      if (line) say(line);
+    } catch { /* the re-ask alone still moves things forward */ }
+  };
+
   let fewerNudged = false;
   let emptyStreak = 0;
   let noMoreQueued = false; // "and Nat Geo — that's all": close after the queue drains
@@ -901,26 +1109,36 @@ async function runSlotsElicit(
         }
         record("user", a);
         if (spec.named) {
-          let pulled: { names?: string[]; parents?: string[]; no_more?: boolean };
+          let pulled: { names?: string[]; parents?: string[]; no_more?: boolean; to_interviewer?: boolean };
           try {
             pulled = extractJson(await llm.complete({
               tier: "small", system: nameQuerySystem(spec), temperature: 0,
               messages: [{ role: "user", content: a }],
               jsonSchema: {
                 type: "object",
-                required: ["names", "parents", "no_more"],
+                required: ["names", "parents", "no_more", "to_interviewer"],
                 properties: {
                   names: { type: "array", items: { type: "string" } },
                   parents: { type: "array", items: { type: "string" } },
                   no_more: { type: "boolean" },
+                  to_interviewer: { type: "boolean" },
                 },
               },
-            })) as { names?: string[]; parents?: string[]; no_more?: boolean };
+            })) as { names?: string[]; parents?: string[]; no_more?: boolean; to_interviewer?: boolean };
           } catch { pulled = {}; }
+          if (pulled.to_interviewer === true && !(pulled.names ?? []).length) {
+            await converseAside(a);
+            continue; // the standing question remains on the table
+          }
           for (const parent of (pulled.parents ?? []).slice(0, 2)) {
             const line = pick(FORM_COPY.parent, lang)(parent);
             record("interviewer", line);
             io.say(line);
+            // Mechanically recorded as a guide — the honored parent reaches
+            // the draft without any re-derivation from the transcript.
+            if (parent.trim() && !guides.some((g) => g.name === parent.trim())) {
+              guides.push({ name: parent.trim(), relationship: "parent", descriptors: [] });
+            }
           }
           const known = stories.map((st) => st.title);
           const fresh = (pulled.names ?? []).filter((nm) => nm.trim() && !known.includes(nm) && !nameQueue.includes(nm));
@@ -943,10 +1161,15 @@ async function runSlotsElicit(
           continue;
         }
         const p = await extractSafe({
-          tier: "small", system: SLOT_STORY_SYSTEM, temperature: 0,
+          tier: "small", system: slotStorySystem(spec), temperature: 0,
           messages: [{ role: "user", content: a }],
-          jsonSchema: { type: "object", required: ["stores", "no_more"], properties: { stores: { type: "boolean" }, no_more: { type: "boolean" } } },
+          jsonSchema: { type: "object", required: ["stores", "no_more", "to_interviewer"], properties: { stores: { type: "boolean" }, no_more: { type: "boolean" }, to_interviewer: { type: "boolean" } } },
         });
+        if (p.to_interviewer === true && p.stores !== true) {
+          await converseAside(a);
+          say(probePrompt); // the baked re-ask keeps the walker's attribution sound
+          continue;
+        }
         if (p.stores === true) {
           cur = { values: { [slots[0].id]: a }, complete: false };
           stories.push(cur);
@@ -987,8 +1210,13 @@ async function runSlotsElicit(
           const v = await extractSafe({
             tier: "small", system: SLOT_VERB_SYSTEM, temperature: 0,
             messages: [{ role: "user", content: a }],
-            jsonSchema: { type: "object", required: ["has_verb", "blank"], properties: { has_verb: { type: "boolean" }, blank: { type: "boolean" } } },
+            jsonSchema: { type: "object", required: ["has_verb", "blank", "to_interviewer"], properties: { has_verb: { type: "boolean" }, blank: { type: "boolean" }, to_interviewer: { type: "boolean" } } },
           });
+          if (v.to_interviewer === true) {
+            await converseAside(a);
+            say(slotPrompt(s)); // the baked re-ask keeps the walker's attribution sound
+            continue;
+          }
           if (v.blank === true) {
             // The book's move: offer a few and shape together — the typed
             // reply (picked, edited, or their own) is the headline.
@@ -1046,10 +1274,14 @@ async function runSlotsElicit(
       if (r) return r; // /skip just closes without the shared line
     } else {
       record("user", a);
+      sharedAnswer = a;
     }
   }
 
-  return { exchange, userWords: userWords(exchange), aborted: false, skipped: stories.length === 0 };
+  return {
+    exchange, userWords: userWords(exchange), aborted: false, skipped: stories.length === 0,
+    formWalk: { stories, shared: sharedAnswer, guides },
+  };
 }
 
 /** The enriching follow-up as a closed-choice contract: the playbook names
@@ -1151,7 +1383,9 @@ async function runInduceStep(
       ],
       jsonSchema: step.output_schema,
       maxTokens: INDUCE_MAX_TOKENS,
-      temperature: step.temperature,
+      // Unset used to mean provider-default sampling — the RIASEC flip. 0.2
+      // unless the step says otherwise.
+      temperature: step.temperature ?? 0.2,
     });
     const parsed = extractJson(raw);
     // Schema-guided repair: a small model sometimes answers with the bare
@@ -1202,6 +1436,10 @@ export async function runInduce(
   feedback?: string,
   lang?: SessionLang,
   prior?: Record<string, unknown>,
+  /** The mechanical entity draft from a slots run: steps marked
+   * skip_when_mechanical stand down, only_when_mechanical steps wake up,
+   * and the assembled entities override anything a model produced. */
+  mech?: Record<string, unknown> | null,
 ): Promise<Record<string, unknown>> {
   // A withdrawn amend stays in the record but never composes: the user took
   // those words back, and the composer quotes what it is given.
@@ -1219,11 +1457,108 @@ export async function runInduce(
     ...stringValuesDeep(upstream),
   ].join("\n");
   const draft: Record<string, unknown> = {};
-  for (const step of pb.induce!.steps) {
+  const steps = pb.induce!.steps.filter((s) => mech ? !s.skip_when_mechanical : !s.only_when_mechanical);
+  for (const step of steps) {
     io.note(lang?.code === "ru" ? "(собираю…)" : "(putting it together…)");
-    Object.assign(draft, await runInduceStep(llm, pb, step, transcript, upstream, verbatimSource, feedback, lang, prior));
+    const acc = Object.keys(draft).length ? { ...prior, ...draft } : prior;
+    let out: Record<string, unknown>;
+    if (step.consistency?.n && step.consistency.field) {
+      // Self-consistency (Michael): several calls at different temperatures,
+      // the most frequent value wins — one sampling flip no longer rewrites
+      // a categorical key. Ties go to the coldest call.
+      const temps = step.consistency.temperatures ?? [0, 0.4, 0.8];
+      const runs: Record<string, unknown>[] = [];
+      for (let k = 0; k < step.consistency.n; k++) {
+        try {
+          runs.push(await runInduceStep(llm, pb, { ...step, temperature: temps[k % temps.length] },
+            transcript, upstream, verbatimSource, feedback, lang, acc));
+        } catch { /* a failed vote abstains */ }
+      }
+      if (!runs.length) throw new Error(`induce step ${step.id}: every consistency call failed`);
+      const key = step.consistency.field;
+      const norm = (v: unknown): string => {
+        const c = v && typeof v === "object" && Array.isArray((v as { codes?: unknown[] }).codes)
+          ? (v as { codes: unknown[] }).codes.join("") : v;
+        return String(c ?? "").trim().toUpperCase();
+      };
+      const tally = new Map<string, number>();
+      for (const r2 of runs) tally.set(norm(r2[key]), (tally.get(norm(r2[key])) ?? 0) + 1);
+      let best = norm(runs[0][key]), bn = 0;
+      for (const [v, n2] of tally) if (n2 > bn) { best = v; bn = n2; }
+      out = runs.find((r2) => norm(r2[key]) === best) ?? runs[0];
+    } else {
+      out = await runInduceStep(llm, pb, step, transcript, upstream, verbatimSource, feedback, lang, acc);
+    }
+    // Candidate steps get a mechanical quality gate: a candidate is never a
+    // raw user turn, an acknowledgment, or a fragment — copying trivially
+    // satisfies the verbatim rule, so the rule alone cannot carry this.
+    const candKey = Object.entries((step.output_schema as { properties?: Record<string, Record<string, unknown>> }).properties ?? {})
+      .find(([, v]) => v?.["x-candidates"] === true)?.[0];
+    if (candKey) {
+      let good = filterCandidates(out[candKey], live);
+      if (good.length < 2) {
+        const fb = [feedback,
+          "Your previous candidates copied whole user messages or acknowledgments. Compose NEW one-sentence restatements that combine the request with the success answer, assembled from the user's phrases.",
+        ].filter(Boolean).join("\n");
+        const retry = await runInduceStep(llm, pb, step, transcript, upstream, verbatimSource, fb, lang, prior);
+        const retried = filterCandidates(retry[candKey], live);
+        if (retried.length > good.length) { Object.assign(out, retry); good = retried; }
+      }
+      // Junk never reaches the picker: fall back to the verbatim request alone.
+      out[candKey] = good.length ? good
+        : [String(draft.request_verbatim ?? prior?.request_verbatim ?? "").trim()].filter(Boolean);
+    }
+    Object.assign(draft, out);
   }
-  return draft;
+  const final = mech ? applyMechanical(pb, mech, draft) : draft;
+  // A fingerprint per induction (server appends it to a local log): the next
+  // "why did this change?" is a diff, not a debate.
+  io.logInduce?.({
+    node: pb.id,
+    steps: steps.map((s) => ({ id: s.id, tier: s.model_tier, temperature: s.temperature ?? 0.2 })),
+    mechanical: Boolean(mech),
+    upstream_hash: hashStr(JSON.stringify(upstream)),
+    transcript_hash: hashStr(transcript),
+    draft_hash: hashStr(JSON.stringify(final)),
+  });
+  return final;
+}
+
+/** djb2 — a cheap stable fingerprint, no crypto dependency. */
+export function hashStr(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(16);
+}
+
+/** The portrait in miniature must never lie about the text beneath it: any
+ * change to a movement re-derives the summary from the updated content. A
+ * failure here lags the summary one edit behind rather than blocking. */
+export async function refreshPortraitSummary(
+  pb: Playbook,
+  llm: LlmAdapter,
+  upstream: Record<string, unknown>,
+  lang: SessionLang | undefined,
+  content: Record<string, unknown>,
+): Promise<void> {
+  const step = pb.induce?.steps?.find((s) => s.id === "summarize");
+  if (!step) return;
+  try {
+    const out = await runInduceStep(llm, pb, step, "", upstream, "", undefined, lang, content);
+    if (typeof out.portrait_summary === "string" && out.portrait_summary.trim()) {
+      content.portrait_summary = out.portrait_summary;
+    }
+  } catch { /* the summary lags one edit behind rather than blocking it */ }
+}
+
+/** The mechanical candidate gate: drops raw copies of single user turns,
+ * acknowledgments, and fragments. What survives is a composed restatement. */
+export function filterCandidates(cands: unknown, exchange: ExchangeEntry[]): string[] {
+  const turns = new Set(exchange.filter((e) => e.speaker === "user").map((e) => e.text.trim().toLowerCase()));
+  const ACK = /^(that'?s (it|all)( for now)?|yes|yeah|yep|no|nope|ok|okay|sure|exactly|right|nothing( else)?|спасибо|да|нет|ага|угу|ок|окей|точно|верно|всё|это всё|больше ничего)[.!…]*$/i;
+  return (Array.isArray(cands) ? cands : [])
+    .map((c) => String(c ?? "").trim())
+    .filter((c) => c.length >= 20 && !ACK.test(c) && !turns.has(c.toLowerCase()));
 }
 
 /* ── the amend conversation ─────────────────────────────────────────────
@@ -1256,6 +1591,7 @@ export function amendChatSystem(pb: Playbook, lang?: SessionLang): string {
     ].join("\n"),
     [
       "Settle the change in as few turns as you can. Reply once to confirm what you understood, then revise. Ask a second question only when the request could genuinely be applied in more than one place and you cannot tell which — and never ask the same thing twice in different words. If the user repeats themselves, insists, or shows frustration, you already have your answer: revise.",
+      "HARD RULE: once you have played the change back and the user answers with agreement (yes / да / exactly / right / ok), your next action MUST be revise. Confirming again in different words after a yes is a failure — the user already told you.",
       "You are holding the interview above. Never ask the user to tell you again what they already said in it — read it. \"Use what I told you\", \"rebuild it from the chat\", \"recalculate everything\" are complete instructions on their own: confirm once and revise, with `paths` covering what they named.",
       "Do not raise what the rewrite engine will need — quotes, minimum counts, which field a thing lives in. That is not the user's problem. Settle what they want in their terms; if it truly cannot be built from their words, the rewrite says so afterwards.",
     ].join("\n"),
@@ -1574,13 +1910,53 @@ export async function runConfirm(
         field_order: Object.keys((artifactSchema(pb).properties ?? {}) as Record<string, unknown>),
         ...collectVerbatim(pb, current),
       });
+      if (act.action === "edit_field") {
+        // The pencil at review: a mechanical, schema-checked set — no model.
+        const { next, applied } = applyOps(
+          current, [{ op: "set", path: act.path, value: act.value } as PatchOp], artifactSchema(pb),
+        );
+        if (applied.length) {
+          // A movement edit keeps the joined portrait honest: the old text
+          // sits verbatim inside full_portrait (the compose contract).
+          const m = /^movements\.(\d+)\.text$/.exec(act.path);
+          if (m) {
+            const mi = Number(m[1]);
+            const oldTxt = String((current as { movements?: { text?: string }[] }).movements?.[mi]?.text ?? "").trim();
+            const nc = next as { movements?: { text?: string }[]; full_portrait?: string };
+            const newTxt = String(nc.movements?.[mi]?.text ?? "").trim();
+            if (oldTxt && newTxt && typeof nc.full_portrait === "string" && nc.full_portrait.includes(oldTxt)) {
+              nc.full_portrait = nc.full_portrait.replace(oldTxt, newTxt);
+            }
+            if (opts.llm) {
+              io.note("(reworking it…)");
+              await refreshPortraitSummary(pb, opts.llm, opts.upstream ?? {}, opts.lang, next);
+            }
+          }
+          current = next;
+          existing = false;
+          opts.persistDraft?.(current);
+          if (opts.exchange) opts.exchange.push({ speaker: "user", text: act.value, phase: "amend" });
+          opts.persist?.(opts.exchange ?? []);
+        }
+        continue;
+      }
       if (act.action === "feedback" || act.action === "reprocess") {
         let feedback = act.action === "feedback" ? act.text : undefined;
         if (act.action === "feedback" && opts.llm) {
-          // Talk the change through first; only a confirmed request revises.
-          const settled = await runAmendChat(
-            pb, opts.llm, current, act.text, io, opts.lang, opts.exchange ?? [], opts.persist,
-          );
+          // A fenced amend (the reading surface): the note IS the directive
+          // and only its chunk may change — no conversation to settle. A
+          // plain feedback still talks the change through first.
+          const scoped = act.path?.trim();
+          let settled: AgreedChange | null;
+          if (scoped) {
+            settled = { directive: act.text, paths: [scoped] };
+            if (opts.exchange) opts.exchange.push({ speaker: "user", text: act.text, phase: "amend" });
+            opts.persist?.(opts.exchange ?? []);
+          } else {
+            settled = await runAmendChat(
+              pb, opts.llm, current, act.text, io, opts.lang, opts.exchange ?? [], opts.persist,
+            );
+          }
           if (settled === null) continue; // withdrawn — the draft stands
           feedback = settled.directive;
           // A settled artifact is not rewritten wholesale: the parts the
@@ -1597,6 +1973,20 @@ export async function runConfirm(
                 (directive) => reinduce(directive, undefined),
                 opts.exchange ?? [], opts.upstream ?? {},
               );
+              // A fenced movement amend keeps the joined portrait honest:
+              // the old movement text sits verbatim inside full_portrait
+              // (the compose contract), so a surgical replace carries the
+              // change into the join without touching anything else.
+              if (amended.changed && scoped && /^movements\.\d+$/.test(scoped)) {
+                const mi = Number(scoped.split(".")[1]);
+                const oldTxt = String((current as { movements?: { text?: string }[] }).movements?.[mi]?.text ?? "").trim();
+                const nc = amended.content as { movements?: { text?: string }[]; full_portrait?: string };
+                const newTxt = String(nc.movements?.[mi]?.text ?? "").trim();
+                if (oldTxt && newTxt && typeof nc.full_portrait === "string" && nc.full_portrait.includes(oldTxt)) {
+                  nc.full_portrait = nc.full_portrait.replace(oldTxt, newTxt);
+                }
+                await refreshPortraitSummary(pb, opts.llm, opts.upstream ?? {}, opts.lang, nc as Record<string, unknown>);
+              }
               if (!amended.changed) {
                 amended = await runAmendPatch(
                   pb, opts.llm, current, feedback,

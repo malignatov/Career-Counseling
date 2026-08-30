@@ -156,6 +156,10 @@ elicit:
 induce:
   steps:
     - id: extract
+      # Slots capture already holds name/admire/same/different per model — the
+      # mechanical draft assembles them and this step stands down (classic
+      # interview path only).
+      skip_when_mechanical: true
       task: >
         Structure the models with descriptors in the order spoken.
         Guides are a different thing from models: a parent, or anyone else the

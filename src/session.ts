@@ -2,8 +2,9 @@ import type { Artifact, ExchangeEntry, Playbook } from "./types.ts";
 import type { LlmAdapter } from "./llm.ts";
 import type { Storage } from "./storage.ts";
 import {
-  playbookPurpose, runElicit, runInduce, runConfirm, skipContent, toArtifact,
-  type SessionIO, type SessionLang,
+  hashStr, mechanicalDraft, playbookPurpose, runElicit, runInduce, runConfirm, skipContent,
+  slotsExchange, toArtifact, walkFormExchange,
+  type FormWalk, type SessionIO, type SessionLang,
 } from "./engine.ts";
 
 interface SessionState {
@@ -80,9 +81,14 @@ export async function runReviewSession(
   const persist = (ex: ExchangeEntry[]) => {
     void store.write(`${pb.id}.transcript.json`, JSON.stringify(ex, null, 2));
   };
+  // A slots-captured node re-derives its mechanical entities from the
+  // transcript, so a reprocess/amend can never re-attribute the slot answers.
+  const mech = slotsExchange(pb, exchange, opts.lang)
+    ? mechanicalDraft(pb, await walkFormExchange(pb, llm, exchange, opts.lang))
+    : null;
   const authorized = await runConfirm(
     pb, draft, io,
-    (feedback, prior) => runInduce(pb, llm, exchange, upstream, io, feedback, opts.lang, prior),
+    (feedback, prior) => runInduce(pb, llm, exchange, upstream, io, feedback, opts.lang, prior, mech),
     { existingFirst: true, llm, lang: opts.lang, exchange, upstream, persist },
   );
 
@@ -125,6 +131,7 @@ export async function runPlaybookSession(
   let exchange: ExchangeEntry[] = [];
   let interviewSkipped = false;
   let savedDraft: Record<string, unknown> | undefined;
+  let formWalk: FormWalk | null = null;
 
   if (pb.elicit) {
     let resume: SessionState | undefined;
@@ -147,6 +154,9 @@ export async function runPlaybookSession(
       exchange = resume.exchange;
       savedDraft = resume.draft; // the object as last shown, if review had begun
       io.note("(the conversation was already finished — going straight to the draft)");
+      if (slotsExchange(pb, exchange, opts.lang)) {
+        formWalk = await walkFormExchange(pb, llm, exchange, opts.lang);
+      }
     } else {
       const elicited = await runElicit(
         pb, llm, io,
@@ -160,6 +170,7 @@ export async function runPlaybookSession(
       }
       exchange = elicited.exchange;
       interviewSkipped = elicited.skipped === true;
+      formWalk = elicited.formWalk ?? null;
       if (elicited.simulated) {
         // /simulateAuthorize testing backdoor: instant close, no review.
         await saveArtifact(pb, skipContent(pb), exchange, store, "skipped");
@@ -184,6 +195,17 @@ export async function runPlaybookSession(
       return "blocked";
     }
     io.note("(no conversation here — this one composes itself from the steps you've approved)");
+    // A prefetched draft (composed the moment its sources authorized)
+    // presents instantly — but only while its upstream fingerprint matches;
+    // an amended source discards it and composes fresh.
+    const pre = await store.read(`${pb.id}.prefetch.json`);
+    if (pre !== null) {
+      try {
+        const parsed = JSON.parse(pre) as { upstream_hash?: string; draft?: Record<string, unknown> };
+        if (parsed.draft && parsed.upstream_hash === hashStr(JSON.stringify(upstream))) savedDraft = parsed.draft;
+        else await store.remove(`${pb.id}.prefetch.json`);
+      } catch { await store.remove(`${pb.id}.prefetch.json`); }
+    }
   }
 
   // A skipped interview closes gracefully: no induction over an empty
@@ -223,15 +245,18 @@ export async function runPlaybookSession(
       ),
     );
   };
+  // The mechanical entity draft (slots runs): assembled from the captured
+  // slots, never re-derived — the induce only adds pattern material over it.
+  const mech = formWalk ? mechanicalDraft(pb, formWalk) : null;
   const draft = lastDraft
-    ?? await runInduce(pb, llm, exchange, upstream, io, undefined, opts.lang);
+    ?? await runInduce(pb, llm, exchange, upstream, io, undefined, opts.lang, undefined, mech);
   if (!lastDraft) {
     lastDraft = draft;
     writeSession(exchange); // composed — from here on, reopening re-sends this
   }
   const authorized = await runConfirm(
     pb, draft, io,
-    (feedback, prior) => runInduce(pb, llm, exchange, upstream, io, feedback, opts.lang, prior),
+    (feedback, prior) => runInduce(pb, llm, exchange, upstream, io, feedback, opts.lang, prior, mech),
     {
       llm, lang: opts.lang, exchange, upstream, persist: writeSession,
       persistDraft: (d) => { lastDraft = d; writeSession(exchange); },
@@ -240,6 +265,7 @@ export async function runPlaybookSession(
 
   await saveArtifact(pb, authorized, exchange, store);
   await store.remove(sessionPath);
+  if (await store.exists(`${pb.id}.prefetch.json`)) await store.remove(`${pb.id}.prefetch.json`);
 
   io.say(`Artifact authorized and saved (${pb.id}).`);
   if (pb.invalidates.length > 0) {

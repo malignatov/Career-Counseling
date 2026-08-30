@@ -141,29 +141,6 @@
       + '<path d="' + dots + '" style="fill:none;stroke:var(--vacc, var(--acc));stroke-width:' + (mode === "wire" ? 1.6 : 1.1) + ';stroke-linecap:round;vector-effect:non-scaling-stroke"></path>';
   }
 
-  /* Solve the rendered midpoint-smoothed path for x at a given y — knots
-   * must sit exactly on the string, not on the pre-smoothing curve. */
-  function qxAt(pts, ky) {
-    let sx = pts[0][0], sy = pts[0][1];
-    for (let i = 1; i < pts.length - 1; i++) {
-      const cx = pts[i][0], cy = pts[i][1];
-      const ex = (pts[i][0] + pts[i + 1][0]) / 2, ey = (pts[i][1] + pts[i + 1][1]) / 2;
-      if (ky >= sy && ky <= ey) {
-        const a = sy - 2 * cy + ey, b = 2 * (cy - sy), c = sy - ky;
-        let t;
-        if (Math.abs(a) < 1e-6) t = b !== 0 ? -c / b : 0;
-        else {
-          const disc = Math.max(0, b * b - 4 * a * c);
-          t = (-b + Math.sqrt(disc)) / (2 * a);
-          if (t < 0 || t > 1) t = (-b - Math.sqrt(disc)) / (2 * a);
-        }
-        t = Math.max(0, Math.min(1, t));
-        return (1 - t) * (1 - t) * sx + 2 * t * (1 - t) * cx + t * t * ex;
-      }
-      sx = ex; sy = ey;
-    }
-    return null;
-  }
 
   /* Quadratic midpoint smoothing. */
   function quadPath(pts) {
@@ -564,6 +541,17 @@
       orbHover();
     });
     J.stage.addEventListener("mouseleave", () => { J.mx = undefined; orbHover(); });
+    // The reading's stepper: tap a circling dot to bring its card back.
+    // On the recollections' base orbit, a tapped dot reopens that story's
+    // own chat page (the segments are spatially insulated).
+    J.stage.addEventListener("click", () => {
+      const rd = L.orb?.read;
+      if (rd && rd.hover >= 0) return orbReadReopen(rd.hover);
+      const o = L.orb;
+      if (o && !o.rev && !o.read && o.hover && L.node?.id === "early_recollections" && L.segs?.[o.hover]) {
+        erSegView(o.hover);
+      }
+    });
 
     // Inline session shell wiring.
     const inp = q7(".br7-input");
@@ -1121,7 +1109,6 @@
       }
       if (j < 0) {
         drawWait(lg, ts, anchor.nx, anchor.py);
-        renderKnots(strip, j, anchor, 0);
         return;
       }
       const ny = nodeYf(j);
@@ -1234,115 +1221,9 @@
       }
       // satellite front arc, names, leader, condense dot — over the rings
       if (isCur && L.orb && lg) orbDrawFront(lg, ts, nx0 + amp, ny);
-      renderKnots(strip, j, anchor, amp, pts, lg);
     };
     J.loop = loop;
     J.raf = requestAnimationFrame(loop);
-  }
-
-  /* Card-bound knot geometry (handoff states 16/20): the knot hangs on the
-   * thread level with its card (cardTop+32 in the mock), and the leader runs
-   * to the card's string-side edge — angle free, runtime-measured, so it
-   * rides oscillation and scroll for free. Cards hung left of the string
-   * take their right edge; chat-column cards take their left. */
-  function newsKnotGeom(el, ctmInv, ptsArr, anchor) {
-    const r = el.getBoundingClientRect();
-    const ayv = r.top + Math.min(32, r.height / 2);
-    const pR = new DOMPoint(r.right, ayv).matrixTransform(ctmInv);
-    const pL = new DOMPoint(r.left, ayv).matrixTransform(ctmInv);
-    const ky = Math.max(pR.y, nodeYf(L.idx) + 56);
-    const kxv = qxAt(ptsArr, ky);
-    const kx = kxv == null ? withGrav(baseX(L.idx, ky), ky, anchor) : kxv;
-    const left = pR.x < kx;
-    return { kx, ky, ax: left ? pR.x : pL.x, ay: pR.y, left,
-      lead: r.bottom > 40 && r.top < window.innerHeight - 8 };
-  }
-
-  /* Session knots sit exactly on the rendered string (qxAt over the same
-   * pts that drew it). Riding a waking thread they are canvas paint (per-frame
-   * svg writes feed the cursor race); on a still thread they render once. */
-  function renderKnots(strip, nextJ, anchor, amp, livePts, lg) {
-    if (!J.sess || !L.open) return;
-    const kg = strip.querySelector("[data-knots]");
-    if (!kg) return;
-    const sNy = nodeYf(L.idx);
-    const riding = !!(livePts && L.idx === nextJ);
-    // The session thread's rendered pts: the live oscillating set when the
-    // session node IS the waking one, else its static curve.
-    const pts = riding
-      ? livePts
-      : sampleYs(sNy).map((y) => [withGrav(baseX(L.idx, y), y, anchor), y]);
-    if (riding && lg) {
-      if (kg.__kn !== "") { kg.__kn = ""; kg.innerHTML = ""; } // svg hands over once
-      const acc = (J.paint && J.paint.acc) || null;
-      const pig = getComputedStyle(J.stage).getPropertyValue("--pig").trim() || "#2A5E14";
-      // Cards live in viewport space; knots in the strip's camera space —
-      // the svg's CTM inverse is the one honest bridge between them.
-      const ctmInv = kg.ownerSVGElement?.getScreenCTM()?.inverse();
-      for (let i = 0; i < L.knots.length; i++) {
-        const [ky, big, kind] = L.knots[i];
-        const kxv = qxAt(pts, ky);
-        const bell = Math.exp(-Math.pow((ky - sNy) / 170, 2));
-        const kx = kxv == null ? withGrav(baseX(L.idx, ky), ky, anchor) + amp * bell : kxv;
-        if (kind) {
-          const nk = Object.keys(L.newsKnots).find((k) => L.newsKnots[k] === i);
-          const elk = nk != null ? L.newsEls[nk] : null;
-          if (!elk || !elk.isConnected || !ctmInv) continue;
-          const g = newsKnotGeom(elk, ctmInv, pts, anchor);
-          lg.strokeStyle = pig;
-          lg.fillStyle = pig;
-          lg.lineWidth = 1.5;
-          lg.beginPath(); lg.arc(g.kx, g.ky, 4.5, 0, 7);
-          if (kind === "ring") { lg.stroke(); } else { lg.fill(); }
-          if (g.lead) {
-            lg.globalAlpha = 0.5;
-            lg.lineWidth = 1;
-            lg.setLineDash([1.5, 4]);
-            lg.beginPath();
-            lg.moveTo(g.kx + (g.left ? -6 : 6), g.ky);
-            lg.lineTo(g.ax, g.ay);
-            lg.stroke();
-            lg.setLineDash([]);
-            lg.globalAlpha = 1;
-          }
-          continue;
-        }
-        lg.fillStyle = pcss(acc);
-        lg.strokeStyle = pcss(acc);
-        lg.beginPath(); lg.arc(kx, ky, big ? 6 : 3.6, 0, 7); lg.fill();
-        lg.globalAlpha = big ? 0.4 : 0.3;
-        lg.lineWidth = 1;
-        lg.beginPath(); lg.arc(kx, ky, big ? 12 : 8, 0, 7); lg.stroke();
-        lg.globalAlpha = 1;
-      }
-      return;
-    }
-    let kn = "";
-    const ctmInv2 = kg.ownerSVGElement?.getScreenCTM()?.inverse();
-    for (let i = 0; i < L.knots.length; i++) {
-      const [ky, big, kind] = L.knots[i];
-      const kxv = qxAt(pts, ky);
-      const kx = (kxv == null ? withGrav(baseX(L.idx, ky), ky, anchor) : kxv).toFixed(1);
-      if (kind) {
-        const nk0 = Object.keys(L.newsKnots).find((k) => L.newsKnots[k] === i);
-        const elk0 = nk0 != null ? L.newsEls[nk0] : null;
-        if (!elk0 || !elk0.isConnected || !ctmInv2) continue;
-        const g = newsKnotGeom(elk0, ctmInv2, pts, anchor);
-        kn += kind === "ring"
-          ? `<circle cx="${g.kx.toFixed(1)}" cy="${g.ky.toFixed(1)}" r="4.5" fill="none" stroke="var(--pig)" stroke-width="1.5"></circle>`
-          : `<circle cx="${g.kx.toFixed(1)}" cy="${g.ky.toFixed(1)}" r="4.5" fill="var(--pig)"></circle>`;
-        if (g.lead) {
-          kn += `<line x1="${(g.kx + (g.left ? -6 : 6)).toFixed(1)}" y1="${g.ky.toFixed(1)}" x2="${g.ax.toFixed(1)}" y2="${g.ay.toFixed(1)}" stroke="var(--pig)" stroke-opacity=".5" stroke-dasharray="1.5 4"></line>`;
-        }
-        continue;
-      }
-      kn += big
-        ? `<circle cx="${kx}" cy="${ky}" r="6" fill="var(--acc)"></circle><circle cx="${kx}" cy="${ky}" r="12" fill="none" stroke="var(--acc)" stroke-opacity=".4"></circle>`
-        : `<circle cx="${kx}" cy="${ky}" r="3.6" fill="var(--acc)"></circle><circle cx="${kx}" cy="${ky}" r="8" fill="none" stroke="var(--acc)" stroke-opacity=".3"></circle>`;
-    }
-    if (kg.__kn === kn) return; // still thread → identical markup most frames
-    kg.__kn = kn;
-    kg.innerHTML = kn;
   }
 
   function stopTick() {
@@ -1745,7 +1626,7 @@
 
   const L = {
     open: false, closing: false, gen: 0, ctx: null, node: null, idx: -1,
-    knots: [], knotN: 0, review: null, editing: false,
+    review: null, editing: false,
     composerMode: "answer", chatless: false, timers: [],
     placeholder: "", tWhat: "", tCompiled: "",
     reviewing: false, firstReview: false,
@@ -1764,123 +1645,7 @@
     document.fonts?.ready?.then(() => { box.scrollTop = box.scrollHeight; }).catch(() => {});
   }
 
-  /* Any authorized-presentation card in the session column DOCKS to the
-   * node's string: a filled pigment knot on the thread, a dotted leader to
-   * the card's edge. Knots are strictly card-bound — a knot whose card left
-   * the DOM draws nothing, so re-renders never leave orphans. */
-  function dockCard(el, ring = false) {
-    // Satellite nodes carry their record as the constellation — review and
-    // replay cards there take no thread knots and no leaders.
-    if (!el || ORB_NODES.has(L.node?.id)) return;
-    L.newsKnots ??= {};
-    L.newsEls ??= {};
-    const key = "d" + (++L.dockN || (L.dockN = 1));
-    const nn = ++L.knotN;
-    L.newsEls[key] = el;
-    L.newsKnots[key] = L.knots.length;
-    L.knots.push([NY(L.idx) + 52 + nn * 46, false, ring ? "ring" : "pig"]);
-  }
-
-  /** Dock every clipping / gallery label / catalog card inside a container. */
-  function dockCardsIn(root) {
-    if (!root) return;
-    for (const el of root.querySelectorAll(".br7-news-clip, .br7-gal, .br7-cat")) dockCard(el);
-  }
-
-  /* ── the string wall (handoff 3, states 16/20): live capture cards hang
-   * LEFT of the node's thread — knot on the string, ~55px dotted leader to
-   * the card's string-side edge, cards cascading with the thread's drift,
-   * 32px stack gap, first card ~80px under the sphere's chin. The chat stays
-   * untouched on the right. Knots and leaders are strip-drawn from the rows'
-   * live rects, so they ride the thread's oscillation (and the layer's
-   * scroll) for free. Narrow viewports fall back to the chat column. */
-  function stripCTM() {
-    return J.strip?.querySelector("[data-knots]")?.ownerSVGElement?.getScreenCTM() ?? null;
-  }
-  /** The thread's viewport x at a viewport y (static curve — the cascade
-   * follows the drift, never the live oscillation). */
-  function threadViewX(yv, ctm) {
-    const yc = new DOMPoint(0, yv).matrixTransform(ctm.inverse()).y;
-    const xc = withGrav(baseX(L.idx, yc), yc, anchorFor(J.focus));
-    return new DOMPoint(xc, yc).matrixTransform(ctm).x;
-  }
-  function hangRoom(ctm) {
-    const ny = nodeYf(L.idx);
-    const nv = new DOMPoint(withGrav(baseX(L.idx, ny), ny, anchorFor(J.focus)), ny).matrixTransform(ctm);
-    return { nodeV: nv, width: Math.min(548, nv.x - 86) };
-  }
-  function hangHost() {
-    if (!L.open) return null;
-    const ctm = stripCTM();
-    if (!ctm) return null;
-    if (hangRoom(ctm).width < 300) return null; // no stage room — chat carries the cards
-    if (!L.hangs || !L.hangs.isConnected) {
-      L.hangs = document.createElement("div");
-      L.hangs.className = "br7-hangs is-on";
-      J.stage.appendChild(L.hangs);
-    }
-    return L.hangs;
-  }
-  function layoutHangs() {
-    const host = L.hangs;
-    if (!host || !host.isConnected) return;
-    const ctm = stripCTM();
-    if (!ctm) return;
-    const srect = host.getBoundingClientRect();
-    const rows = [...host.children].sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n));
-    const room = hangRoom(ctm);
-    // Mock start: ~80px under the sphere's chin — but a tall stack rises to
-    // keep its foot above the fold when it can (scrolling is the last resort).
-    const stack = rows.reduce((s, r) => s + r.offsetHeight + 32, -32);
-    let yv = Math.max(96, Math.min(room.nodeV.y + 132, window.innerHeight - stack - 24));
-    let maxTx = 0;
-    for (const row of rows) {
-      const tx = threadViewX(yv + 32, ctm);
-      maxTx = Math.max(maxTx, tx);
-      const w = Math.max(240, Math.min(548, tx - 86));
-      row.style.width = w + "px";
-      row.style.left = (tx - 62 - w - srect.left) + "px";
-      row.style.top = (yv - srect.top) + "px";
-      yv += row.offsetHeight + 32;
-    }
-    // The layer spans only the card region, so the stage right of the thread
-    // keeps its own pointer life even when the stack has to scroll.
-    host.style.width = Math.max(0, maxTx + 8 - srect.left) + "px";
-    host.classList.toggle("is-scroll", yv - srect.top > host.clientHeight + 4);
-  }
-  /** Threshold crossings move the standing cards between stage and chat —
-   * card state only re-pushes on engine events, never on resize. */
-  function rehomeCards() {
-    if (!L.open) return;
-    const box = q7(".br7-msgs");
-    const host = hangHost();
-    if (host) {
-      for (const d of box ? [...box.querySelectorAll("[data-card-n]")] : []) {
-        const row = hangRowFor(host, d.dataset.cardN);
-        row.replaceChildren(d);
-      }
-      layoutHangs();
-    } else if (L.hangs) {
-      const cards = [...L.hangs.children]
-        .sort((a, b) => Number(a.dataset.n) - Number(b.dataset.n))
-        .map((r) => r.firstElementChild).filter(Boolean);
-      if (box) for (const d of cards) box.appendChild(d);
-      L.hangs.remove();
-      L.hangs = null;
-      if (box) pinBottom(box);
-    }
-  }
-  function hangRowFor(host, n) {
-    let row = host.querySelector(`.br7-hangrow[data-n="${n}"]`);
-    if (!row) {
-      row = document.createElement("div");
-      row.className = "br7-hangrow";
-      row.dataset.n = String(n);
-      host.appendChild(row);
-    }
-    return row;
-  }
-  window.addEventListener("resize", () => { rehomeCards(); layoutHangs(); orbBlockPlace(); orbRevSizeCv(); });
+  window.addEventListener("resize", () => { orbBlockPlace(); orbRevSizeCv(); orbReadSizeCv(); });
 
   /* ── satellites (handoff 4): named-node capture as orbit. Each kept answer
    * gathers as FRAMELESS text beside the node (paper-halo, breathing with the
@@ -1890,8 +1655,15 @@
    * names ride the lower arc; hover inspects; thinking speeds the spin ×2.6;
    * authorization arms only when every dot is on orbit, then the whole
    * system falls inward and the node absorbs it. Pigment only then. */
-  const ORB_NODES = new Set(["role_models", "favorite_media"]);
+  // One grammar: every slots-captured node lives on the orbit — the models,
+  // the favorites, the recollections (clipping-faced), the motto.
+  const ORB_NODES = new Set(["role_models", "favorite_media", "early_recollections", "motto"]);
   const ORB_SLOTS = [0, 2.094, 4.189];
+  /** Orbit labels stay short — a full headline is the card's job. */
+  function orbName(s) {
+    const x = String(s ?? "").trim();
+    return x.length > 28 ? x.slice(0, 27).trimEnd() + "…" : x;
+  }
   const ORB_R = 138; // shrunk from the mock's 158 so lower-arc names clear the chat
   function orbEnsure() {
     if (!L.orb) {
@@ -1948,27 +1720,89 @@
       o.blockEl.className = "br7-satcap";
       J.stage.appendChild(o.blockEl);
       created = true;
+      // The pencil: the user fixes captured words themselves — a click enters
+      // edit, Save sends mechanical slot_edit messages, nothing conversational.
+      o.blockEl.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        const o2 = L.orb;
+        if (!o2?.block) return;
+        const n2 = o2.block.n;
+        if (b.dataset.satEdit != null) { o2.blockPrev = o2.block.stage; orbBlockRender(n2, "edit"); o2.blockEl.querySelector("textarea")?.focus(); }
+        else if (b.dataset.satCancel != null) orbBlockRender(n2, o2.blockPrev === "hover" ? "hover" : "fill");
+        else if (b.dataset.satSave != null) orbBlockSave(n2);
+      });
+      o.blockEl.addEventListener("mouseenter", () => { if (L.orb) L.orb.blockOver = true; });
+      o.blockEl.addEventListener("mouseleave", () => {
+        const o2 = L.orb;
+        if (!o2) return;
+        o2.blockOver = false;
+        if (o2.block && o2.block.stage === "hover" && !o2.hover) orbBlockClear();
+      });
     }
+    const editing = stage === "edit";
+    const nodeId = L.node?.id;
     const LBL = { same: "rm_similarities", different: "rm_differences" };
-    const lines = Object.entries(rec.values)
-      .filter(([, v]) => String(v ?? "").trim())
-      .map(([k, v]) => LBL[k]
-        ? `<div class="br7-sat-line"><b>${esc(t(LBL[k]))}</b>${esc(String(v))}</div>`
-        : `<div class="br7-sat-line">— ${esc(String(v))}</div>`)
-      .join("");
+    const entries = Object.entries(rec.values).filter(([, v]) => String(v ?? "").trim());
+    const named = nodeId === "role_models" || nodeId === "favorite_media";
+    const lines = editing
+      ? (named && rec.title
+        ? `<div class="br7-sat-line"><textarea class="br7-sat-ta br7-sat-nameta" data-slot="title" rows="1">${esc(rec.title)}</textarea></div>` : "")
+        + entries.map(([k, v]) => `<div class="br7-sat-line">${LBL[k] ? `<b>${esc(t(LBL[k]))}</b>` : ""}`
+        + `<textarea class="br7-sat-ta" data-slot="${esc(k)}" rows="2">${esc(String(v))}</textarea></div>`).join("")
+      : nodeId === "early_recollections"
+        // The clipping face, borderless: headline up top, the feeling as the
+        // dateline, the story as body copy — the newspaper lives on the field.
+        ? (rec.values.feeling ? `<div class="br7-sat-date">— ${esc(String(rec.values.feeling))}</div>` : "")
+          + `<div class="br7-sat-news">${String(rec.values.body ?? "").split(/\n{2,}|\n/)
+            .map((x) => x.trim()).filter(Boolean).map((pp) => `<p>${esc(pp)}</p>`).join("")}</div>`
+        : entries.filter(([k]) => !(nodeId === "motto" && k === "saying")) // the saying IS the name line
+          .map(([k, v]) => LBL[k]
+            ? `<div class="br7-sat-line"><b>${esc(t(LBL[k]))}</b>${esc(String(v))}</div>`
+            : `<div class="br7-sat-line">— ${esc(String(v))}</div>`).join("");
     const circ = stage === "hover" ? ` · ${esc(t("sat_circling"))}` : "";
+    const pencil = (stage === "fill" || stage === "hover") && entries.length
+      ? `<button type="button" class="br7-sat-pencil" data-sat-edit title="${esc(t("pencil_title"))}">✎</button>` : "";
+    const editActs = editing
+      ? `<div class="br7-sat-editacts"><button type="button" class="br7-rev-ghost" data-sat-cancel>${esc(t("pencil_cancel"))}</button>`
+        + `<button type="button" class="br7-read-pill" data-sat-save>${esc(t("pencil_save"))}</button></div>` : "";
     const foot = stage === "kept" || stage === "hover"
       ? `<div class="br7-sat-foot">✓ ${esc(t("models_heading_soft"))}</div>` : "";
+    // The name line: entity title, the recollection's headline, the motto's
+    // saying. Slot-derived names hide while editing — the textarea holds them.
+    const slotTitled = nodeId === "early_recollections" || nodeId === "motto";
+    const nameLine = editing && slotTitled ? "" : rec.title
+      || (nodeId === "early_recollections" ? String(rec.values.headline ?? "") : "")
+      || (nodeId === "motto" ? String(rec.values.saying ?? "") : "");
     o.blockEl.innerHTML = `<div class="br7-satcap-in">`
-      + `<div class="br7-sat-eyebrow">${esc(rec.heading)}${circ}</div>`
-      + (rec.title ? `<div class="br7-sat-name">${esc(rec.title)}</div>` : "")
-      + lines + foot + `</div>`;
+      + `<div class="br7-sat-eyebrow">${esc(rec.heading)}${circ}${pencil}</div>`
+      + (nameLine ? `<div class="br7-sat-name">${esc(nameLine)}</div>` : "")
+      + lines + editActs + foot + `</div>`;
+    o.blockEl.dataset.stage = stage;
     o.blockEl.style.transition = "";
     o.blockEl.style.transform = `translate(${o.blockF.toFixed(1)}px,0)`;
     o.blockEl.style.transformOrigin = "";
     o.block = { n, stage };
     if (created) orbBlockPlace(true);
     else orbBlockPos();
+  }
+  function orbBlockSave(n) {
+    const o = L.orb;
+    if (!o?.blockEl) return;
+    const rec = o.recs[n];
+    let changed = false;
+    for (const ta of o.blockEl.querySelectorAll("textarea[data-slot]")) {
+      const slot = ta.dataset.slot;
+      const v = ta.value.trim();
+      const cur = slot === "title" ? String(rec.title ?? "") : String(rec.values[slot] ?? "");
+      if (!slot || !v || v === cur) continue;
+      if (!L.ctx.wsSend({ type: "slot_edit", n, slot, value: v })) return inlineConnLost();
+      if (slot === "title") { rec.title = v; if (o.sats[n]) o.sats[n].name = orbName(v); }
+      else rec.values[slot] = v; // optimistic — the engine's re-push confirms
+      changed = true;
+    }
+    orbBlockRender(n, o.blockPrev === "hover" ? "hover" : "fill");
+    if (changed) o.blockEl?.animate?.([{ opacity: 1 }, { opacity: 0.35 }, { opacity: 1 }], { duration: 420, easing: "ease-in-out" });
   }
   function orbBlockClear() {
     const o = L.orb;
@@ -1981,12 +1815,33 @@
     const started = Boolean((state.title ?? "").trim()
       || Object.values(state.values || {}).some((v) => String(v ?? "").trim()));
     if (!started) return; // no dot, no frame — nothing until words are kept
-    o.recs[state.n] = { title: state.title || "", values: { ...state.values }, heading: state.heading };
+    // Unnamed nodes take their identity from a slot: the recollection's
+    // headline, the motto's saying.
+    const slotTitle = { early_recollections: "headline", motto: "saying" }[L.node?.id];
+    const title = state.title || (slotTitle ? String(state.values?.[slotTitle] ?? "") : "");
+    o.recs[state.n] = { title, values: { ...state.values }, heading: state.heading };
+    // Mid-edit the textarea is the truth on screen — recs updated, render deferred.
+    if (o.block && o.block.n === state.n && o.block.stage === "edit") return;
     if (state.complete) {
-      if (o.sats[state.n]) return; // frozen means frozen once — re-pushes are silent
+      if (o.sats[state.n]) {
+        // frozen means frozen once — but a recalled block re-inks its edit,
+        // and a corrected name re-labels the circling dot
+        o.sats[state.n].name = orbName(title) || o.sats[state.n].name;
+        if (o.block && o.block.n === state.n && o.block.stage === "hover") orbBlockRender(state.n, "hover");
+        return;
+      }
       if (o.block && o.block.n === state.n && o.block.stage !== "hover" && o.blockEl) {
         orbBlockRender(state.n, "kept");
         L.timers.push(setTimeout(() => orbDock(state.n), 950));
+        // Spatial insulation (Michael): each story opens a fresh chat — the
+        // finished story's exchange slides away with its dot, so nothing on
+        // screen invites cross-story references. Snapshot NOW: the next baked
+        // question lands after this push and must survive the sweep.
+        if (L.node?.id === "early_recollections") {
+          const box = q7(".br7-msgs");
+          const els = box ? [...box.children].filter((el) => !el.dataset.seg) : [];
+          L.timers.push(setTimeout(() => erSegClose(state.n, els), 1350));
+        }
       } else {
         orbLaunch(state.n, true); // resume: straight to orbit, no ceremony
       }
@@ -1997,6 +1852,59 @@
     // CSS transition instead of the canvas blend.
     orbNameAside();
     orbBlockRender(state.n, "fill");
+  }
+  /* ── per-story chat pages (Michael's insulation): a finished story's
+   * exchange slides away with its dot; the next baked question lands on a
+   * clean page. Past pages reopen read-only — the pencil on the card is the
+   * editing surface, never a chat message about "the previous one". Resume
+   * replays arrive unsegmented (history reads as history). */
+  function erSegClose(n, els) {
+    if (!els?.length) return;
+    L.segs ??= {};
+    for (const el of els) { el.dataset.seg = String(n); el.classList.add("br7-segout"); }
+    L.segs[n] = els;
+    L.timers.push(setTimeout(() => { for (const el of els) el.classList.add("br7-seghid"); }, 700));
+    erSegNav();
+  }
+  function erSegNav() {
+    const box = q7(".br7-msgs");
+    if (!box) return;
+    let nav = q7(".br7-segnav");
+    if (!nav) {
+      nav = document.createElement("div");
+      nav.className = "br7-segnav";
+      box.parentElement?.insertBefore(nav, box);
+      nav.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.segNow != null) erSegView(0);
+        else if (b.dataset.segN) erSegView(Number(b.dataset.segN));
+      });
+    }
+    const t = L.ctx.t, esc = L.ctx.esc;
+    const viewing = L.segView || 0;
+    nav.innerHTML = Object.keys(L.segs ?? {}).sort((a, b) => a - b)
+      .map((n) => `<button type="button" class="br7-segbtn${Number(n) === viewing ? " is-on" : ""}" data-seg-n="${n}">‹ ${esc(orbName(L.orb?.recs?.[n]?.title) || t("rev_er_eyebrow", n))}</button>`)
+      .join("")
+      + (viewing ? `<button type="button" class="br7-segbtn is-now" data-seg-now>${esc(t("seg_now"))}</button>` : "");
+  }
+  function erSegView(n) {
+    const box = q7(".br7-msgs");
+    if (!box) return;
+    L.segView = n;
+    for (const el of box.children) {
+      const seg = Number(el.dataset.seg || 0);
+      const show = n ? seg === n : seg === 0;
+      el.classList.toggle("br7-seghid", !show);
+      if (show) el.classList.remove("br7-segout");
+      else if (el.dataset.seg) el.classList.add("br7-segout");
+    }
+    // Viewing the past is read-only — the composer belongs to now.
+    const comp = q7(".br7-comp");
+    if (comp) comp.style.visibility = n ? "hidden" : "";
+    erSegNav();
+    if (!n) pinBottom(box);
+    else box.scrollTop = 0;
   }
   function orbNameHome() {
     if (J.stage) delete J.stage.dataset.orbup;
@@ -2028,7 +1936,7 @@
       if (d < bd) { bd = d; slot = s; }
     }
     const fly = !silent && !REDUCED && o.dockC;
-    o.sats[n] = { n, name: o.recs[n]?.title || "", slot, angle: o.base + slot,
+    o.sats[n] = { n, name: orbName(o.recs[n]?.title), slot, angle: o.base + slot,
       phase: fly ? "docking" : "orbit", t0: performance.now(), from: fly ? o.dockC : null,
       whisper: !silent };
     if (o.block && o.block.stage !== "hover") orbBlockClear();
@@ -2048,10 +1956,12 @@
     const o = L.orb;
     if (!o || !L.open) return;
     let hit = 0;
+    if (o.read) { orbReadHover(); return; } // the reading's dots are the stepper
     if (o.rev) { // hover retires while the cards are out
       if (o.hover) { o.hover = 0; J.stage.style.cursor = ""; }
       return;
     }
+    if (o.block && o.block.stage === "edit") return; // the pencil pins the block
     if (J.mx !== undefined && !o.collapse && (!o.block || o.block.stage === "hover")) {
       const sxm = J.mx - orbOffX();
       const sym = J.my - stripY();
@@ -2063,7 +1973,7 @@
     o.hover = hit;
     J.stage.style.cursor = hit ? "pointer" : "";
     if (hit) orbBlockRender(hit, "hover");
-    else if (o.block && o.block.stage === "hover") orbBlockClear();
+    else if (o.block && o.block.stage === "hover" && !o.blockOver) orbBlockClear();
   }
 
   /* Authorization: never absorb a dot mid-flight — the collapse arms only
@@ -2096,23 +2006,35 @@
     const recs = {};
     const texts = (a) => (a ?? []).map((x) => (typeof x === "string" ? x : x?.text ?? "")).filter(Boolean);
     const join = (a) => texts(a).join(" · ");
+    // Paths address the RAW artifact arrays (pre-sort) — the pencil's edits
+    // must land where the value actually lives.
+    const pathOf = (arr, base) => (x, j) =>
+      ({ text: typeof x === "string" ? x : x?.text ?? "",
+        path: typeof x === "string" ? `${base}.${j}` : `${base}.${j}.text` });
     if (L.node?.id === "favorite_media") {
-      const list = [...(draft.media ?? [])].sort((a, b) => (a.named_order ?? 0) - (b.named_order ?? 0));
+      const raw = draft.media ?? [];
+      const list = [...raw].sort((a, b) => (a.named_order ?? 0) - (b.named_order ?? 0));
       list.forEach((m, i) => {
+        const ri = raw.indexOf(m);
         recs[i + 1] = { title: m.title ?? "", heading: t("media_foot", i + 1, list.length),
+          namePath: `media.${ri}.title`,
           values: { attractions: join(m.attractions) },
-          lines: texts(m.attractions).map((x) => ({ text: x })) };
+          lines: (m.attractions ?? []).map(pathOf(m.attractions, `media.${ri}.attractions`))
+            .filter((ln) => ln.text) };
       });
     } else {
-      const list = [...(draft.models ?? [])].sort((a, b) => (a.named_order ?? 0) - (b.named_order ?? 0));
+      const raw = draft.models ?? [];
+      const list = [...raw].sort((a, b) => (a.named_order ?? 0) - (b.named_order ?? 0));
       list.forEach((m, i) => {
+        const ri = raw.indexOf(m);
         recs[i + 1] = { title: m.name ?? "", heading: t("entity_model", i + 1),
+          namePath: `models.${ri}.name`,
           values: { admire: join(m.descriptors), same: join(m.similarities), different: join(m.differences) },
           lines: [
-            ...texts(m.descriptors).map((x) => ({ text: x })),
-            ...texts(m.similarities).map((x) => ({ label: t("rm_similarities"), text: x })),
-            ...texts(m.differences).map((x) => ({ label: t("rm_differences"), text: x })),
-          ] };
+            ...(m.descriptors ?? []).map(pathOf(m.descriptors, `models.${ri}.descriptors`)),
+            ...(m.similarities ?? []).map(pathOf(m.similarities, `models.${ri}.similarities`)).map((ln) => ({ ...ln, label: t("rm_similarities") })),
+            ...(m.differences ?? []).map(pathOf(m.differences, `models.${ri}.differences`)).map((ln) => ({ ...ln, label: t("rm_differences") })),
+          ].filter((ln) => ln.text) };
       });
     }
     return recs;
@@ -2192,7 +2114,10 @@
         }
       }
     }
-    if (!REDUCED) o.base += dt * (6.283 / 14000) * o.orbMul * (o.collapse ? 1 + 2.4 * (1 - o.orbK) : 1);
+    // The induction orbit turns a touch slower — each circling part dwells
+    // at the lectern long enough to be read as it passes.
+    if (!REDUCED) o.base += dt * (6.283 / 14000) * o.orbMul * (o.read ? 0.4 : 1) * (o.collapse ? 1 + 2.4 * (1 - o.orbK) : 1);
+    if (o.read) { orbReadStep(ts, dt, amp); return; } // the reading owns the field
     if (o.rev) { orbRevStep(ts, dt, amp); return; } // the review field owns angles and DOM
     for (const s of Object.values(o.sats)) {
       if (s.phase !== "orbit" && s.phase !== "docking") continue;
@@ -2264,7 +2189,7 @@
   function orbDrawBack(lg, ts, cx, cy) {
     const o = L.orb;
     if (!o || !lg) return;
-    if (o.rev) return; // the review field draws on its own full-stage canvas
+    if (o.rev || o.read) return; // the field surfaces draw on their own canvas
     const p = J.paint || {};
     // the orbit line is earned: only once a dot is actually circling
     const anyOrb = Object.values(o.sats).some((s) => s.phase === "orbit");
@@ -2286,6 +2211,7 @@
     const o = L.orb;
     if (!o || !lg) return;
     const p = J.paint || {};
+    if (o.read) return; // the reading draws its own dots and ping
     const pigTok = livePaintColor("var(--pig)");
     const ink = o.auth ? pcss(pigTok, 1) : pcss(p.ink2, 1);
     if (!o.rev) for (const s of Object.values(o.sats)) orbDot(lg, ts, o, s, true, cx, cy, ink);
@@ -2332,8 +2258,13 @@
   // Every interview node whose structured draft the field can hold: the
   // entity nodes, the recollections as borderless clippings, the authored
   // objects sliced into groups — and the goal, an object with one property
-  // whose wording picker replaces it in place.
-  const REV_NODES = new Set(["role_models", "favorite_media", "early_recollections", "favorite_story", "motto", "counseling_goal"]);
+  // whose wording picker replaces it in place. identity_statement rides the
+  // same picker grammar (candidates, like the goal).
+  const REV_NODES = new Set(["role_models", "favorite_media", "early_recollections", "favorite_story", "motto", "counseling_goal", "identity_statement"]);
+  // The induction readings (handoff 6): derived nodes read ONE big card at a
+  // time at the lectern, each confirmed into orbit.
+  const READ_NODES = new Set(["life_portrait", "script", "perspective", "character_sketch", "preferred_settings", "action_recipe", "advice_to_self"]);
+  const READ_NUM = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
   function orbRevGate() {
     if (REDUCED || !J.stage) return false;
     const o = orbEnsure();
@@ -2358,12 +2289,16 @@
       changedEntities = prev ? ns.filter((n) => !prev[n] || prev[n].title !== recs[n].title
         || JSON.stringify(prev[n].values) !== JSON.stringify(recs[n].values)) : [];
       o.reviewRecs = recs;
-      for (const n of ns) { o.recs[n] = recs[n]; if (!o.sats[n]) orbLaunch(n, true); }
+      for (const n of ns) {
+        o.recs[n] = recs[n];
+        if (!o.sats[n]) orbLaunch(n, true);
+        else o.sats[n].name = orbName(recs[n].title) || o.sats[n].name; // a corrected name re-labels the dot
+      }
     }
     if (o.rev) return orbRevUpdate(payload, changedEntities);
     o.rev = { K: 0, phase: "reading", payload, ns: [], plaqueOn: false, plaqueK: 0, plaqueAnim: null,
       footOn: false, launchMul: 1, depT0: 0, boardT0: 0, orbitCatch: null, shrinkT0: 0, shrinkK0: 1,
-      rePulseT: 0, rePulseN: 0, curB: {}, dotP: {}, els: { cards: {}, plaque: null, foot: null },
+      rePulseT: 0, rePulseN: 0, editKey: null, noteOpen: false, curB: {}, dotP: {}, els: { cards: {}, plaque: null, foot: null },
       cv: null, lastG: null, chatHidden: false, plaqueDot: null, swayF: 0,
       sealDone: false, absorbed: false, footPos: null, cardHtml: null, content: null };
     orbRevBuildDom();
@@ -2389,7 +2324,7 @@
       const s = o.sats[key];
       s.k = s.k ?? 0; s.anim = s.anim ?? null; s.animT = s.animT ?? 0;
       s.launch = s.launch ?? null; s.gone = false; s.boardFrom = null;
-      if (!s.name) s.name = r.content?.cards[i]?.title || "";
+      if (!s.name) s.name = orbName(r.content?.cards[i]?.title);
       if (!o.recs[key]) o.recs[key] = { title: s.name };
     });
   }
@@ -2435,12 +2370,22 @@
     const head = (eyebrow, title) => `<div class="br7-rev-eyebrow">${esc(eyebrow)}</div>`
       + (title ? `<div class="br7-rev-name">${esc(title)}</div>` : "");
     if (id === "early_recollections") {
-      const list = [...(d.recollections ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      const raw = d.recollections ?? [];
+      const list = [...raw].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
       list.forEach((rc, i) => {
+        const ri = raw.indexOf(rc);
         const story = typeof rc.story === "string" && rc.story.trim() ? rc.story.trim() : "";
-        const paras = (story && story.length <= 380 ? story.split(/\n{2,}|\n/) : (rc.scene_phrases ?? []))
+        const phrases = (rc.scene_phrases ?? []).map((x) => String(x).trim()).filter(Boolean);
+        // The mechanical draft carries no scene_phrases — the story itself is
+        // the body then, whatever its length.
+        const paras = (story && (story.length <= 380 || !phrases.length) ? story.split(/\n{2,}|\n/) : phrases)
           .map((x) => String(x).trim()).filter(Boolean);
         cards.push({ key: i + 1, title: rc.headline || t("rev_er_eyebrow", i + 1),
+          edits: [
+            ...(rc.headline ? [{ label: "", path: `recollections.${ri}.headline`, value: rc.headline }] : []),
+            ...(rc.feeling ? [{ label: "", path: `recollections.${ri}.feeling`, value: rc.feeling }] : []),
+            ...(story ? [{ label: "", path: `recollections.${ri}.story`, value: story, rows: 5 }] : []),
+          ],
           html: `<div class="br7-rev-eyebrow">${esc(t("rev_er_eyebrow", i + 1))}</div>`
             + (rc.headline ? `<h3 class="br7-rev-hl">${esc(rc.headline)}</h3>` : "")
             + (rc.feeling ? `<div class="br7-rev-date">— ${esc(rc.feeling)}</div>` : "")
@@ -2450,25 +2395,37 @@
       if (d.sequence_reading) plq.push(`<div class="br7-rev-echo">${esc(d.sequence_reading)}</div>`);
     } else if (id === "favorite_story") {
       cards.push({ key: 1, title: d.title || "",
+        edits: d.title ? [{ label: "", path: "title", value: d.title }] : [],
         html: head(t("rev_st_story"), d.title)
           + (d.medium ? `<div class="br7-rev-line"><b>${esc(String(d.medium))}</b></div>` : "") });
       cards.push({ key: 2, title: d.protagonist || "",
+        edits: [
+          ...(d.protagonist ? [{ label: "", path: "protagonist", value: d.protagonist }] : []),
+          ...(d.predicament ? [{ label: "", path: "predicament", value: d.predicament, rows: 3 }] : []),
+        ],
         html: head(t("rev_st_hero"), d.protagonist) + (d.predicament ? line(d.predicament) : "") });
       cards.push({ key: 3, title: t("rev_st_words"),
+        edits: (d.key_phrases ?? []).map((x, j) => ({ label: "", path: `key_phrases.${j}`, value: String(x) })),
         html: head(t("rev_st_words")) + (d.key_phrases ?? []).map((x) => line(x)).join("") });
       if (d.similarity_to_self) plq.push(`<div class="br7-rev-primacy">«${mark(d.similarity_to_self)}» — ${esc(t("rev_st_bridge_note"))}</div>`);
     } else if (id === "motto") {
       cards.push({ key: 1, title: d.motto || "",
+        edits: d.motto ? [{ label: "", path: "motto", value: d.motto }] : [],
         html: `<div class="br7-rev-eyebrow">${esc(t("rev_mo_motto"))}</div>`
           + `<h3 class="br7-rev-hl">${mark(d.motto ?? "")}</h3>` });
-      if (d.origin) cards.push({ key: 2, title: t("rev_mo_origin"), html: head(t("rev_mo_origin")) + line(d.origin) });
-      if (d.when_it_surfaces) cards.push({ key: cards.length + 1, title: t("rev_mo_when"), html: head(t("rev_mo_when")) + line(d.when_it_surfaces) });
-    } else if (id === "counseling_goal") {
-      // The goal as an object: one property — the named goal. Picking a
-      // wording replaces the property in place (the re-set pulse says so).
+      if (d.origin) cards.push({ key: 2, title: t("rev_mo_origin"),
+        edits: [{ label: "", path: "origin", value: d.origin, rows: 3 }],
+        html: head(t("rev_mo_origin")) + line(d.origin) });
+      if (d.when_it_surfaces) cards.push({ key: cards.length + 1, title: t("rev_mo_when"),
+        edits: [{ label: "", path: "when_it_surfaces", value: d.when_it_surfaces, rows: 3 }],
+        html: head(t("rev_mo_when")) + line(d.when_it_surfaces) });
+    } else if (payload.mode === "candidates") {
+      // A candidates node as an object (the goal, the identity statement):
+      // one property — the chosen wording. Picking replaces it in place.
+      const eyebrow = t(id === "identity_statement" ? "rev_id_eyebrow" : "rev_goal_eyebrow");
       const cur = L.review?.currentText ?? payload.candidates?.[0] ?? "";
-      cards.push({ key: 1, title: t("rev_goal_eyebrow"),
-        html: `<div class="br7-rev-eyebrow">${esc(t("rev_goal_eyebrow"))}</div>`
+      cards.push({ key: 1, title: eyebrow,
+        html: `<div class="br7-rev-eyebrow">${esc(eyebrow)}</div>`
           + `<h3 class="br7-rev-hl">${L.review?.edited ? esc(cur) : mark(cur)}</h3>` });
     } else {
       // entity nodes: roles / favorites, from the synced recs
@@ -2477,6 +2434,11 @@
       for (const n of ns) {
         const rec = o.reviewRecs[n];
         cards.push({ key: n, title: rec.title,
+          edits: [
+            ...(rec.namePath && rec.title ? [{ label: "", path: rec.namePath, value: rec.title }] : []),
+            ...(rec.lines ?? []).filter((ln) => ln.path)
+              .map((ln) => ({ label: ln.label ?? "", path: ln.path, value: ln.text })),
+          ],
           html: head(rec.heading, rec.title)
             + (rec.lines ?? []).map((ln) => line(ln.text, ln.label)).join("") });
       }
@@ -2525,6 +2487,7 @@
       J.strip?.parentElement?.insertBefore(r.cv, J.strip);
       orbRevSizeCv();
     }
+    const pencil = `<button type="button" class="br7-rev-pencil" data-rev-edit title="${esc(t("pencil_title"))}">✎</button>`;
     const changed = [];
     for (const c of content.cards) {
       let el = r.els.cards[c.key];
@@ -2532,11 +2495,22 @@
         el = document.createElement("div");
         el.className = "br7-revcard";
         el.style.transform = "scale(0)";
+        el.dataset.key = c.key;
         J.stage.appendChild(el);
         r.els.cards[c.key] = el;
+        el.addEventListener("click", (e) => {
+          const b = e.target.closest("button");
+          if (!b) return;
+          const key = Number(el.dataset.key);
+          if (b.dataset.revEdit != null) orbRevEditOpen(key);
+          else if (b.dataset.revEcancel != null) orbRevEditClose(key, false);
+          else if (b.dataset.revEsave != null) orbRevEditClose(key, true);
+        });
       }
+      el.dataset.key = c.key;
+      if (r.editKey === c.key) continue; // the textareas on screen are the truth
       if (!r.cardHtml || r.cardHtml[c.key] !== c.html) {
-        el.innerHTML = c.html;
+        el.innerHTML = c.html + (c.edits?.length ? pencil : "");
         if (r.cardHtml && r.cardHtml[c.key] !== undefined) changed.push(c.key);
       }
     }
@@ -2568,13 +2542,43 @@
         if (!b) return;
         if (b.dataset.revAmend != null) orbRevAmend();
         else if (b.dataset.revAuth != null) orbRevAuthorize();
+        else if (b.dataset.revContinue != null) {
+          L.ctx.closeWs();
+          inlineClose();
+          const cur = L.ctx.currentNodeId();
+          const k = J.nodes.findIndex((nd) => nd.id === cur);
+          if (k >= 0) setFocus(k);
+        } else if (b.dataset.revNote != null) {
+          const r2 = L.orb?.rev;
+          if (!r2) return;
+          r2.noteOpen = !r2.noteOpen;
+          orbRevBuildDom();
+          r2.els.foot?.querySelector("textarea")?.focus();
+        } else if (b.dataset.revNotesend != null) orbRevNoteSend();
+      });
+      ft.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && e.target.tagName === "TEXTAREA") { e.preventDefault(); orbRevNoteSend(); }
       });
     }
+    // Candidates nodes (the goal, the identity): the picker IS the amend —
+    // no chat conversation; "re-draft with a note" is the one-shot fenced
+    // route when none of the wordings fit. A woven record swaps the sign for
+    // record actions (amend / start over / continue).
+    const cand = payload.mode === "candidates";
+    const record = Boolean(payload.existing) && !r.recordDirty;
     r.els.foot.innerHTML = (content.plaqueHtml ? "" : content.verify)
-      + (payload.authorize_language
+      + (!record && payload.authorize_language
         ? `<div class="br7-rev-authlang">${esc(payload.authorize_language)}</div>` : "")
-      + `<div class="br7-rev-acts"><button type="button" class="br7-rev-ghost" data-rev-amend>${esc(t("braid_amend"))}</button>`
-      + `<button type="button" class="br7-rev-sign" data-rev-auth>${esc(t("braid_authorize"))}</button></div>`;
+      + (record ? `<div class="br7-rev-authlang">${esc(t("braid_authored_whisper"))}</div>` : "")
+      + (cand && r.noteOpen
+        ? `<div class="br7-rev-noterow"><textarea class="br7-sat-ta" data-rev-notetext rows="2" placeholder="${esc(t("redraft_ph"))}"></textarea>`
+          + `<button type="button" class="br7-read-up" data-rev-notesend>↑</button></div>` : "")
+      + `<div class="br7-rev-acts"><button type="button" class="br7-rev-ghost" ${cand ? "data-rev-note" : "data-rev-amend"}>${esc(t(cand ? "redraft_note" : "braid_amend"))}</button>`
+      + (record
+        ? resetButton(L.ctx, " br7-rev-ghost") + `<button type="button" class="br7-rev-sign" data-rev-continue>${esc(t("braid_continue"))}</button>`
+        : `<button type="button" class="br7-rev-sign" data-rev-auth>${esc(t("braid_authorize"))}</button>`)
+      + `</div>`;
+    if (record) wireReset(r.els.foot, L.node?.id);
     orbRevBuildPicker();
     return changed;
   }
@@ -2613,6 +2617,10 @@
           if (v) { L.review.currentText = v; L.review.edited = true; }
           r2.editingWording = false;
         } else return;
+        // A record whose wording changed is a record no longer — the foot
+        // flips back to the sign so the new words can actually land.
+        r2.recordDirty = L.review.edited
+          || L.review.currentText !== (r2.payload.candidates?.[0] ?? "");
         const ch = orbRevBuildDom();
         if (ch.length) { r2.rePulseT = performance.now(); r2.rePulseN = ch[0]; }
       });
@@ -2665,9 +2673,34 @@
     const cPlusR = Math.min(Math.max(reach, pgap + 40), 560) * Math.min(1, RS + 0.08);
     const rxR = (pgap + cPlusR) / 2, c = cPlusR - rxR;
     let ryR = Math.sqrt(Math.max(rxR * rxR - c * c, 130 * 130));
-    ryR = Math.min(ryR, Math.max(140, (ny - 56) / 0.703));
+    // At full review the ring has no tilt, so the apex sits exactly ryR above
+    // the node — ceiling it below the back-link's blur zone (the bottom arc
+    // may run off: it reads as horizon, not as a crop).
+    ryR = Math.min(ryR, Math.max(120, ny - 96));
     const out = { boxes: {}, knots: {}, plq: null, foot: null, G: { rxR, ryR, c }, ph };
     const bandW = E - 24;
+    if (!r.els.plaque) {
+      // No pattern → no plaque: the cards take the WHOLE ring, evenly spaced
+      // around the node's own gap (Michael: even across the free space) —
+      // each knot sits on the ring, its card growing outward from it.
+      const rcx0 = nx + c;
+      r.ns.forEach((n, i) => {
+        const a = Math.PI + ((i + 1) * 6.283) / (N + 1);
+        const px = rcx0 + Math.cos(a) * rxR, py = ny + Math.sin(a) * ryR;
+        const h = hs[i];
+        let bx, by;
+        if (Math.cos(a) > 0.3) { bx = px + 18; by = py - h * 0.38; }
+        else if (Math.cos(a) < -0.3) { bx = px - cw - 18; by = py - h * 0.38; }
+        else { bx = px - cw / 2; by = Math.sin(a) < 0 ? py - h - 18 : py + 18; }
+        bx = Math.max(24, Math.min(bx, W - 24 - cw));
+        by = Math.max(84, Math.min(by, H - fh - 40 - h));
+        out.boxes[n] = { x: bx, y: by, w: cw, h };
+        out.knots[n] = { x: px, y: py };
+      });
+      out.foot = { x: Math.max(264, Math.min(rcx0, W - 264)), y: H - 14 - fh };
+      r.lastG = out.G;
+      return out;
+    }
     // The row hugs the ring rather than the screen edges (Michael: "bring
     // the role a bit closer") — its span caps at the ring's width and
     // centers on the ring's own center.
@@ -2721,23 +2754,845 @@
     return [vx / l, vy / l];
   }
   function orbRevSphereA() {
-    const r = L.orb?.rev;
-    if (!r) return 1;
     const o = L.orb;
+    if (o?.read) return o.read.phase === "read" && o.read.k > 0.98 ? 0.55 : 1;
+    const r = o?.rev;
+    if (!r) return 1;
     const cardsOut = Math.max(0, ...r.ns.map((n) => o.sats[n]?.k ?? 0));
     return 1 - 0.85 * r.K * cardsOut;
+  }
+
+  /* ── the induction readings (handoff 6): a derived node's draft arrives
+   * ONE big card at a time at the lectern — reading typography, the client's
+   * quotes set apart — confirmed ("Noted", feather-light) or amended in a
+   * FENCE (this chunk only; the model cannot misattribute) and folded to a
+   * dot that takes its orbit slot. The circling dots are the stepper; going
+   * back is free and never un-confirms; all circling → sign → the infall.
+   * Geometry in STAGE coordinates on a full-stage canvas. */
+  function orbReadGate() {
+    if (REDUCED || !J.stage) return false;
+    const o = orbEnsure();
+    orbBlockPlace();
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    const nx = o.nodeStage?.x ?? 0;
+    return H >= 640 && W - nx - 210 - 48 >= 460;
+  }
+  function orbReadPresent(payload, record) {
+    const o = orbEnsure();
+    orbBlockClear();
+    orbBlockPlace();
+    orbNameAside();
+    o.nameUp = true;
+    const cards = orbReadCards(payload);
+    if (!cards.length) return buildInlineReview();
+    if (o.read) return orbReadUpdate(payload, cards);
+    const M = cards.length;
+    o.read = { payload, cards, idx: 0, phase: "emit", k: 0, kAnim: null,
+      record: Boolean(record),
+      emit: null, dockFly: null, launch: null, emitP: null, dockP: null, launchP: null,
+      // Slots run WITH the rotation: part 1 crosses the lectern first, then 2 —
+      // the orbit turns the pages in reading order.
+      sats: cards.map((c, i) => ({ slot: ((M - i) % M) * (6.283 / M), docked: false, noted: false, angle: 0, gone: false })),
+      amendOpen: false, amendPending: false, editOpen: false, footOn: false, reopen: false,
+      prevEl: null, prevI: -1, prevT: 0, prevHold: false, unfolded: false, secEdit: -1,
+      cv: null, el: null, footEl: null, hitR: [], hover: -1, orbA: 0, swayF: 0,
+      sealDone: false, absorbed: false, infall: null };
+    orbReadBuildDom();
+    J.frame?.classList.add("br7-revout");
+    J.stage?.classList.add("br7-revfield");
+    if (record) {
+      // The record IS the carousel: every part already circling, the orbit
+      // presenting each as it passes the lectern — the same state as the
+      // sign moment, wearing the record foot.
+      const rd = o.read;
+      rd.sats.forEach((s) => { s.docked = true; s.noted = true; });
+      rd.phase = "idle";
+      rd.footOn = true;
+      return;
+    }
+    L.timers.push(setTimeout(() => orbReadEmit(0, false), 500));
+  }
+  /** A re-presented draft (a fenced amend landed): refresh contents in
+   * place — the open card gets the ink refresh, docked dots stay docked. */
+  function orbReadUpdate(payload, cards) {
+    const o = L.orb, rd = o.read;
+    const wasRecord = rd.record;
+    rd.record = Boolean(payload.existing);
+    rd.payload = payload;
+    const prev = rd.cards;
+    rd.cards = cards;
+    satOff();
+    rd.amendPending = false;
+    rd.editOpen = false;
+    rd.secEdit = -1;
+    if (wasRecord !== rd.record) orbReadFootFill();
+    orbReadFillCard();
+    const cur = cards[rd.idx];
+    if (rd.el && cur && prev[rd.idx] && prev[rd.idx].bodyHtml !== cur.bodyHtml) {
+      rd.el.animate([{ opacity: 1 }, { opacity: 0.25 }, { opacity: 1 }], { duration: 620, easing: "ease-in-out" });
+    }
+  }
+  function orbReadCards(payload) {
+    const ctx = L.ctx, t = ctx.t, esc = ctx.esc;
+    const quotes = payload.verified_quotes ?? [];
+    const mark = (s) => ctx.markVerbatim ? ctx.markVerbatim(String(s ?? ""), quotes) : esc(String(s ?? ""));
+    const d = payload.draft ?? {};
+    const id = L.node?.id;
+    const paras = (txt) => String(txt ?? "").split(/\n{2,}|\n/).map((x) => x.trim()).filter(Boolean)
+      .map((x) => `<p>${mark(x)}</p>`).join("");
+    const quoteBlock = (q) => `<div class="br7-read-quote"><span class="br7-read-qmark">“</span>`
+      + `<span class="br7-read-qtext">${esc(q)}</span>`
+      + `<span class="br7-read-qtag">${esc(t("read_yourwords"))}</span></div>`;
+    const cards = [];
+    if (id === "life_portrait" && typeof d.portrait_summary === "string" && d.portrait_summary.trim()
+      && Array.isArray(d.movements) && d.movements.length) {
+      // The portrait in miniature (Michael's ruling): its pieces were already
+      // authorized node by node, so the reading leads with the arc — the six
+      // movements unfold inline, each with its own pencil, and the whole
+      // text goes to print regardless.
+      const kq = (Array.isArray(d.key_quotes) ? d.key_quotes : [])
+        .map((q) => typeof q === "string" ? q : q?.text ?? "").filter(Boolean);
+      const used = new Set();
+      const secs = d.movements.map((m, i) => {
+        const txt = String(m?.text ?? "");
+        const low = txt.toLowerCase();
+        const mine = kq.filter((q) => !used.has(q) && low.includes(String(q).toLowerCase()));
+        mine.forEach((q) => used.add(q));
+        return { title: String(m?.title ?? ""), text: txt, quotes: mine, path: `movements.${i}`, i };
+      });
+      cards.push({ key: 1, path: "portrait_summary", title: t("read_pt_title"),
+        unit: t("read_unit_part"), excerpt: d.portrait_summary.slice(0, 150),
+        editPath: "portrait_summary", editValue: d.portrait_summary,
+        portrait: { summary: d.portrait_summary, secs },
+        bodyHtml: "" });
+      return cards;
+    }
+    if (id === "life_portrait" && Array.isArray(d.movements) && d.movements.length) {
+      const kq = (Array.isArray(d.key_quotes) ? d.key_quotes : [])
+        .map((q) => typeof q === "string" ? q : q?.text ?? "").filter(Boolean);
+      const used = new Set();
+      d.movements.forEach((m, i) => {
+        const txt = String(m?.text ?? "");
+        const low = txt.toLowerCase();
+        const mine = kq.filter((q) => !used.has(q) && low.includes(String(q).toLowerCase()));
+        mine.forEach((q) => used.add(q));
+        cards.push({ key: i + 1, path: `movements.${i}`, title: String(m?.title ?? ""),
+          unit: t("read_unit_mv"), excerpt: txt.slice(0, 150),
+          editPath: `movements.${i}.text`, editValue: txt,
+          bodyHtml: `<div class="br7-read-body">${paras(txt)}</div>`
+            + mine.map(quoteBlock).join("") });
+      });
+      return cards;
+    }
+    // A long field splits on its paragraph breaks into PART cards — the
+    // lectern is a page, never a tower (Michael: split by paragraphs).
+    const chunk = (txt) => {
+      const ps = String(txt ?? "").split(/\n{2,}|\n/).map((x) => x.trim()).filter(Boolean)
+        // A model that never breathes gets broken at sentence seams — the
+        // lectern must not depend on its paragraph manners.
+        .flatMap((p) => {
+          if (p.length <= 620) return [p];
+          const sents = p.split(/(?<=[.!?…»"])\s+/);
+          const subs = [];
+          let acc = "";
+          for (const s of sents) {
+            if (acc && acc.length + s.length > 540) { subs.push(acc); acc = s; }
+            else acc = acc ? acc + " " + s : s;
+          }
+          if (acc) subs.push(acc);
+          return subs;
+        });
+      const out = [];
+      let cur = "";
+      for (const p of ps) {
+        if (cur && cur.length + p.length > 620) { out.push(cur); cur = p; }
+        else cur = cur ? cur + "\n" + p : p;
+      }
+      if (cur) out.push(cur);
+      return out;
+    };
+    const order = payload.field_order ?? Object.keys(d);
+    for (const k of order) {
+      if (k.startsWith("_")) continue;
+      const v = d[k];
+      if (v == null || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length)) continue;
+      let body = "";
+      if (typeof v === "string") {
+        const chunks = chunk(v);
+        if (chunks.length > 1) {
+          for (const ch of chunks) {
+            cards.push({ key: cards.length + 1, path: k, title: t("read_field", k),
+              unit: t("read_unit_part"), excerpt: ch.slice(0, 150),
+              editPath: k, editValue: v,
+              bodyHtml: `<div class="br7-read-body">${paras(ch)}</div>` });
+          }
+          continue;
+        }
+        body = paras(v);
+      }
+      else if (Array.isArray(v)) {
+        body = v.map((x) => {
+          if (typeof x === "string") return `<p>— ${mark(x)}</p>`;
+          if (x && typeof x === "object") {
+            const title = x.title ?? x.name ?? "";
+            const rest = Object.entries(x).filter(([kk, vv]) => kk !== "title" && kk !== "name" && typeof vv === "string" && vv.trim())
+              .map(([, vv]) => vv).join(" — ");
+            return (title ? `<p class="br7-read-sub">${esc(String(title))}</p>` : "") + (rest ? `<p>${mark(rest)}</p>` : "");
+          }
+          return "";
+        }).join("");
+      } else if (typeof v === "object") {
+        body = Object.values(v).filter((x) => typeof x === "string" && x.trim()).map((x) => `<p>${mark(x)}</p>`).join("");
+      } else body = `<p>${esc(String(v))}</p>`;
+      if (!body) continue;
+      cards.push({ key: cards.length + 1, path: k, title: t("read_field", k),
+        unit: t("read_unit_part"),
+        ...(typeof v === "string" ? { editPath: k, editValue: v, excerpt: v.slice(0, 150) } : {}),
+        bodyHtml: `<div class="br7-read-body">${body}</div>` });
+    }
+    return cards;
+  }
+  function orbReadBuildDom() {
+    const o = L.orb, rd = o.read;
+    const ctx = L.ctx, t = ctx.t, esc = ctx.esc;
+    if (!rd.cv || !rd.cv.isConnected) {
+      rd.cv = document.createElement("canvas");
+      rd.cv.className = "br7-revcv";
+      J.strip?.parentElement?.insertBefore(rd.cv, J.strip);
+      orbReadSizeCv();
+    }
+    if (!rd.el || !rd.el.isConnected) {
+      rd.el = document.createElement("div");
+      rd.el.className = "br7-readcard";
+      rd.el.style.transform = "scale(0)";
+      J.stage.appendChild(rd.el);
+      rd.el.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.dataset.readConfirm != null) orbReadConfirm();
+        else if (b.dataset.readBack != null) orbReadReopen(L.orb.read.idx - 1);
+        else if (b.dataset.readChange != null) { L.orb.read.amendOpen = true; orbReadFillCard(); rd.el.querySelector("textarea")?.focus(); }
+        else if (b.dataset.readSend != null) orbReadAmendSend();
+        else if (b.dataset.readEdit != null) { L.orb.read.editOpen = true; L.orb.read.amendOpen = false; orbReadFillCard(); rd.el.querySelector("textarea")?.focus(); }
+        else if (b.dataset.readUnfold != null) { L.orb.read.unfolded = true; orbReadFillCard(); }
+        else if (b.dataset.readFold != null) { L.orb.read.unfolded = false; L.orb.read.secEdit = -1; orbReadFillCard(); }
+        else if (b.dataset.secEdit != null) { L.orb.read.secEdit = Number(b.dataset.secEdit); orbReadFillCard(); rd.el.querySelector("textarea[data-sec-ta]")?.focus(); }
+        else if (b.dataset.secCancel != null) { L.orb.read.secEdit = -1; orbReadFillCard(); }
+        else if (b.dataset.secSave != null) orbReadSecSave(Number(b.dataset.secSave));
+        else if (b.dataset.readEcancel != null) { L.orb.read.editOpen = false; orbReadFillCard(); }
+        else if (b.dataset.readEsave != null) orbReadEditSave();
+      });
+      rd.el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && e.target.tagName === "TEXTAREA") { e.preventDefault(); orbReadAmendSend(); }
+      });
+    }
+    if (!rd.prevEl || !rd.prevEl.isConnected) {
+      // The rotating preview (Michael: "rotate them as a pattern card"): at
+      // sign time the empty lectern quietly cycles the circling parts —
+      // hover pauses it, a tap reopens that part.
+      const pv = document.createElement("div");
+      pv.className = "br7-readprev";
+      pv.style.opacity = "0";
+      J.stage.appendChild(pv);
+      rd.prevEl = pv;
+      pv.addEventListener("click", () => {
+        const rd2 = L.orb?.read;
+        if (rd2 && rd2.prevI >= 0) orbReadReopen(rd2.prevI);
+      });
+      pv.addEventListener("mouseenter", () => { const rd2 = L.orb?.read; if (rd2) rd2.prevHold = true; });
+      pv.addEventListener("mouseleave", () => { const rd2 = L.orb?.read; if (rd2) rd2.prevHold = false; });
+    }
+    if (!rd.footEl || !rd.footEl.isConnected) {
+      const ft = document.createElement("div");
+      ft.className = "br7-readfoot";
+      ft.style.opacity = "0";
+      J.stage.appendChild(ft);
+      rd.footEl = ft;
+      ft.addEventListener("click", (e) => {
+        if (e.target.closest("[data-read-auth]")) orbReadAuthorize();
+        else if (e.target.closest("[data-read-continue]")) {
+          L.ctx.closeWs();
+          inlineClose();
+          const cur = L.ctx.currentNodeId();
+          const k = J.nodes.findIndex((nd) => nd.id === cur);
+          if (k >= 0) setFocus(k);
+        }
+      });
+      orbReadFootFill();
+    }
+    orbReadFillCard();
+  }
+  function orbReadFootFill() {
+    const rd = L.orb?.read;
+    if (!rd?.footEl) return;
+    const esc = L.ctx.esc, t = L.ctx.t;
+    rd.footEl.innerHTML = rd.record
+      ? `<div class="br7-read-footline">${esc(t("braid_authored_whisper"))} · ${esc(t("read_foot_tap"))}</div>`
+        + `<div class="br7-rev-acts">${resetButton(L.ctx, " br7-rev-ghost")}`
+        + `<button type="button" class="br7-rev-sign" data-read-continue>${esc(t("braid_continue"))}</button></div>`
+      : `<div class="br7-read-footline">${esc(t("read_foot"))}</div>`
+        + `<div class="br7-rev-acts"><span class="br7-read-foottap">${esc(t("read_foot_tap"))}</span>`
+        + `<button type="button" class="br7-rev-sign" data-read-auth>${esc(t("braid_authorize"))}</button></div>`;
+    if (rd.record) wireReset(rd.footEl, L.node?.id);
+  }
+  function orbReadFillCard() {
+    const o = L.orb, rd = o.read;
+    const ctx = L.ctx, t = ctx.t, esc = ctx.esc;
+    const c = rd.cards[rd.idx];
+    if (!c || !rd.el) return;
+    const eyebrow = c.portrait
+      ? esc(L.node?.title ?? "")
+      : `${esc(L.node?.title ?? "")} · ${esc(t("read_eyebrow", c.unit, rd.idx + 1, rd.cards.length))}`;
+    const paras0 = (txt) => String(txt ?? "").split(/\n{2,}|\n/).map((x) => x.trim()).filter(Boolean)
+      .map((x) => `<p>${esc(x)}</p>`).join("");
+    const quote0 = (q) => `<div class="br7-read-quote"><span class="br7-read-qmark">“</span>`
+      + `<span class="br7-read-qtext">${esc(q)}</span><span class="br7-read-qtag">${esc(t("read_yourwords"))}</span></div>`;
+    const portraitBody = () => {
+      let body = `<div class="br7-read-body">${paras0(c.portrait.summary)}</div>`;
+      if (rd.unfolded) {
+        body += c.portrait.secs.map((s) => {
+          if (rd.secEdit === s.i) {
+            return `<div class="br7-read-sec"><div class="br7-read-sectitle">${esc(s.title)}</div>`
+              + `<textarea class="br7-sat-ta br7-read-eta" data-sec-ta="${s.i}" rows="6">${esc(s.text)}</textarea>`
+              + `<div class="br7-sat-editacts"><button type="button" class="br7-rev-ghost" data-sec-cancel>${esc(t("pencil_cancel"))}</button>`
+              + `<button type="button" class="br7-read-pill" data-sec-save="${s.i}">${esc(t("pencil_save"))}</button></div></div>`;
+          }
+          return `<div class="br7-read-sec"><div class="br7-read-sectitle">${esc(s.title)}`
+            + ` <button type="button" class="br7-read-pencil" data-sec-edit="${s.i}" title="${esc(t("pencil_title"))}">✎</button></div>`
+            + `<div class="br7-read-body">${paras0(s.text)}</div>` + s.quotes.map(quote0).join("") + `</div>`;
+        }).join("")
+          + `<div class="br7-read-foldrow"><button type="button" class="br7-rev-ghost" data-read-fold>${esc(t("read_fold"))}</button></div>`;
+      } else {
+        body += `<div class="br7-read-foldrow"><button type="button" class="br7-rev-ghost" data-read-unfold>${esc(t("read_unfold"))}</button></div>`;
+      }
+      return body;
+    };
+    if (rd.editOpen && c.editPath && !rd.amendPending) {
+      // The pencil: the field's own words in a textarea — Save lands them
+      // mechanically (edit_field), the re-presented card re-inks in place.
+      rd.el.innerHTML = `<div class="br7-read-head"><div class="br7-rev-eyebrow">${eyebrow}</div></div>`
+        + `<div class="br7-read-title">${esc(c.title)}</div>`
+        + `<div class="br7-read-amend"><div class="br7-read-fence">${esc(t("pencil_title"))}</div>`
+        + `<textarea class="br7-sat-ta br7-read-eta" data-epath="${esc(c.editPath)}" rows="9">${esc(c.editValue ?? "")}</textarea></div>`
+        + `<div class="br7-read-acts"><button type="button" class="br7-rev-ghost" data-read-ecancel>${esc(t("pencil_cancel"))}</button>`
+        + `<button type="button" class="br7-read-pill" data-read-esave>${esc(t("pencil_save"))}</button></div>`;
+      return;
+    }
+    const canBack = rd.idx > 0 && rd.sats[rd.idx - 1]?.docked;
+    rd.el.innerHTML = `<div class="br7-read-head">`
+      + `<div class="br7-rev-eyebrow">${eyebrow}</div>`
+      + `<span class="br7-read-headacts">`
+      + (c.editPath && !rd.amendPending ? `<button type="button" class="br7-read-pencil" data-read-edit title="${esc(t("pencil_title"))}">✎</button>` : "")
+      + (canBack ? `<button type="button" class="br7-rev-ghost" data-read-back>${esc(t("read_prev"))}</button>` : "")
+      + `</span></div>`
+      + `<div class="br7-read-title">${esc(c.title)}</div>`
+      + (c.portrait ? portraitBody() : c.bodyHtml)
+      + (rd.amendOpen
+        ? `<div class="br7-read-amend"><div class="br7-read-fence">${esc(t("read_fence"))}</div>`
+          + `<div class="br7-read-amendrow"><textarea class="br7-read-ta" rows="2" placeholder="${esc(t("read_amend_ph"))}"></textarea>`
+          + `<button type="button" class="br7-read-up" data-read-send>↑</button></div></div>`
+        : "")
+      + `<div class="br7-read-acts">`
+      + `<button type="button" class="br7-read-pill" data-read-confirm ${rd.amendPending ? "disabled" : ""}>${esc(t("read_noted"))}</button>`
+      + (!rd.amendOpen ? `<button type="button" class="br7-rev-ghost" data-read-change ${rd.amendPending ? "disabled" : ""}>${esc(t("read_change"))}</button>` : "")
+      + `</div>`;
+  }
+  function orbReadSizeCv() {
+    const rd = L.orb?.read;
+    if (!rd || !rd.cv || !J.stage) return;
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    rd.cv.width = Math.round(W * DPR);
+    rd.cv.height = Math.round(H * DPR);
+    rd.cv.style.width = W + "px";
+    rd.cv.style.height = H + "px";
+  }
+  function orbReadCardW() {
+    const o = L.orb;
+    const W = J.stage.clientWidth;
+    return Math.max(460, Math.min(620, W - (o.nodeStage?.x ?? 280) - 210 - 48));
+  }
+  function orbReadKnot() {
+    const o = L.orb, rd = o.read;
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    const h = rd.el?.offsetHeight || 420;
+    const cw = orbReadCardW();
+    const cx = Math.min(o.nodeStage.x + 218, W - cw - 42);
+    const cy = Math.max(88, Math.min(H - 140 - h, o.nodeStage.y - h * 0.42));
+    return { cx, cy, kx: cx - 16, ky: cy + h * 0.38, h, cw };
+  }
+  function orbReadRing(a, rK) {
+    const o = L.orb, rd = o.read;
+    const rx = ORB_R * (rK ?? 1);
+    const ex = Math.cos(a) * rx, ey = Math.sin(a) * rx * REV_SQ;
+    return [o.nodeStage.x + rd.swayF + ex * Math.cos(REV_TILT) - ey * Math.sin(REV_TILT),
+      o.nodeStage.y + ex * Math.sin(REV_TILT) + ey * Math.cos(REV_TILT), Math.sin(a)];
+  }
+  function orbReadTangent(a) {
+    const dex = -Math.sin(a) * ORB_R, dey = Math.cos(a) * ORB_R * REV_SQ;
+    const vx = dex * Math.cos(REV_TILT) - dey * Math.sin(REV_TILT), vy = dex * Math.sin(REV_TILT) + dey * Math.cos(REV_TILT);
+    const l = Math.hypot(vx, vy) || 1;
+    return [vx / l, vy / l];
+  }
+  function orbReadEmit(i, reopen) {
+    const o = L.orb, rd = o?.read;
+    if (!rd) return;
+    rd.idx = i;
+    rd.reopen = !!reopen;
+    rd.amendOpen = false;
+    rd.editOpen = false;
+    orbReadFillCard();
+    if (REDUCED) { rd.k = 1; rd.phase = "read"; return; }
+    rd.phase = "emit";
+    rd.emit = { t0: performance.now() };
+  }
+  function orbReadConfirm() {
+    const o = L.orb, rd = o?.read;
+    if (!rd || rd.phase !== "read" || rd.kAnim || rd.amendPending) return;
+    rd.amendOpen = false;
+    if (REDUCED) { rd.k = 0; orbReadDockNow(); return; }
+    rd.kAnim = { t0: performance.now(), dir: -1 };
+  }
+  function orbReadDockNow() {
+    const o = L.orb, rd = o.read;
+    const sat = rd.sats[rd.idx];
+    sat.docked = true;
+    sat.noted = true;
+    sat.angle = o.base + sat.slot;
+    orbReadAfterDock(rd.idx);
+  }
+  function orbReadAfterDock(i) {
+    const o = L.orb, rd = o.read;
+    // Next is the first still-uncircling card after this one, wrapping — a
+    // Previous detour leaves a later card waiting, and it must still arrive.
+    let next = -1;
+    for (let s = 1; s <= rd.cards.length; s++) {
+      const j = (i + s) % rd.cards.length;
+      if (!rd.sats[j].docked) { next = j; break; }
+    }
+    if (next < 0) {
+      if (!rd.footOn) { rd.footOn = true; rd.phase = "foot"; }
+      else rd.phase = "idle";
+    } else {
+      L.timers.push(setTimeout(() => orbReadEmit(next, false), REDUCED ? 0 : 350));
+    }
+  }
+  function orbReadReopen(i) {
+    const o = L.orb, rd = o?.read;
+    if (!rd || i < 0 || i >= rd.cards.length) return;
+    const sat = rd.sats[i];
+    if (!sat.docked || rd.infall || o.auth) return;
+    if (rd.kAnim || rd.emit || rd.dockFly || rd.launch) return;
+    if (rd.phase === "read") {
+      // Mid-read (← Previous, or a dot tapped past the open card): swap in
+      // place — the lectern holds, only the ink changes. A card that has
+      // already been noted returns to the orbit on its own (browsing never
+      // empties the ring); only a first-pass unread card stays pending, and
+      // the after-dock walk comes back for it.
+      if (i === rd.idx) return;
+      const cur = rd.sats[rd.idx];
+      if (cur && !cur.docked && cur.noted) { cur.docked = true; cur.angle = o.base + cur.slot; }
+      sat.docked = false;
+      rd.footOn = false;
+      rd.idx = i;
+      rd.reopen = true;
+      rd.amendOpen = false;
+      rd.editOpen = false;
+      orbReadFillCard();
+      rd.el?.animate([{ opacity: 1 }, { opacity: 0.25 }, { opacity: 1 }], { duration: 480, easing: "ease-in-out" });
+      return;
+    }
+    sat.docked = false;
+    rd.footOn = false;
+    rd.idx = i;
+    rd.reopen = true;
+    rd.amendOpen = false;
+    rd.editOpen = false;
+    orbReadFillCard();
+    if (REDUCED) { rd.k = 1; rd.phase = "read"; return; }
+    const p0 = orbReadRing(sat.angle);
+    const tg = orbReadTangent(sat.angle);
+    rd.launch = { t0: performance.now(), p0: [p0[0], p0[1]], c: [p0[0] + tg[0] * 90, p0[1] + tg[1] * 90] };
+    rd.phase = "launch";
+  }
+  function orbReadSecSave(i) {
+    const o = L.orb, rd = o?.read;
+    const c = rd?.cards[rd.idx];
+    if (!rd || !c?.portrait) return;
+    const ta = rd.el?.querySelector(`textarea[data-sec-ta="${i}"]`);
+    const v = ta && ta.value.trim();
+    const sec = c.portrait.secs.find((s) => s.i === i);
+    rd.secEdit = -1;
+    if (!v || !sec || v === sec.text.trim()) return orbReadFillCard();
+    if (!L.ctx.wsSend({ type: "review_action", action: "edit_field", path: `movements.${i}.text`, value: v })) return inlineConnLost();
+    rd.amendPending = true; // released by the re-presented draft (summary refreshed too)
+    satOn(); // the miniature re-derives — the rings carry the wait
+    orbReadFillCard();
+  }
+  function orbReadEditSave() {
+    const o = L.orb, rd = o?.read;
+    const c = rd?.cards[rd.idx];
+    if (!rd || !c?.editPath) return;
+    const ta = rd.el?.querySelector("textarea[data-epath]");
+    const v = ta && ta.value.trim();
+    rd.editOpen = false;
+    if (!v || v === String(c.editValue ?? "")) return orbReadFillCard();
+    if (!L.ctx.wsSend({ type: "review_action", action: "edit_field", path: c.editPath, value: v })) return inlineConnLost();
+    rd.amendPending = true; // released by the re-presented draft
+    orbReadFillCard();
+  }
+  function orbReadAmendSend() {
+    const o = L.orb, rd = o?.read;
+    if (!rd || rd.amendPending) return;
+    const ta = rd.el?.querySelector("textarea");
+    const text = ta && ta.value.trim();
+    if (!text) return;
+    const c = rd.cards[rd.idx];
+    if (!L.ctx.wsSend({ type: "review_action", action: "feedback", text, path: c.path })) return inlineConnLost();
+    rd.amendOpen = false;
+    rd.amendPending = true;
+    satOn(); // the Saturn rings carry the fenced re-compose
+    orbReadFillCard();
+  }
+  function orbReadAuthorize() {
+    const o = L.orb, rd = o?.read;
+    if (!rd || !rd.footOn) return;
+    if (!L.ctx.wsSend({ type: "review_action", action: "authorize" })) return inlineConnLost();
+    orbReadSealStart();
+  }
+  function orbReadSealStart() {
+    const o = L.orb, rd = o?.read;
+    if (!rd || rd.infall) return;
+    rd.footOn = false;
+    rd.phase = "sealing";
+    if (rd.footEl) { rd.footEl.style.opacity = "0"; rd.footEl.style.pointerEvents = "none"; }
+    if (REDUCED) {
+      rd.sats.forEach((s) => { s.gone = true; });
+      o.auth = true;
+      o.authT = performance.now();
+      rd.absorbed = true;
+      if (rd.sealDone) orbReadFinish();
+      return;
+    }
+    rd.infall = { t0: performance.now() };
+  }
+  function orbReadSealDone() {
+    const rd = L.orb?.read;
+    if (!rd) { orbAuthorize(); inlineSeal(); return; }
+    rd.sealDone = true;
+    orbReadSealStart(); // idempotent — covers an authorize from outside the field
+    if (rd.absorbed) orbReadFinish();
+  }
+  function orbReadFinish() {
+    orbReadTeardown();
+    inlineSeal();
+  }
+  function orbReadTeardown() {
+    const o = L.orb, rd = o?.read;
+    if (!rd) return;
+    rd.el?.remove();
+    rd.footEl?.remove();
+    rd.prevEl?.remove();
+    rd.cv?.remove();
+    o.read = null;
+    J.frame?.classList.remove("br7-revout");
+    J.stage?.classList.remove("br7-revfield");
+  }
+  /* Per-frame: state advance + the sanctioned card/foot writes + the canvas
+   * pass (orbit line, dots with roman numerals, the flying dot, the count). */
+  function orbReadStep(ts, dt, amp) {
+    const o = L.orb, rd = o.read;
+    if (!rd) return;
+    rd.swayF += (amp - rd.swayF) * 0.12;
+    const K = orbReadKnot();
+    // card scale
+    if (rd.kAnim) {
+      const dur = rd.kAnim.dir > 0 ? 520 : 420;
+      const t = Math.max(0, Math.min(1, (ts - rd.kAnim.t0) / dur));
+      rd.k = rd.kAnim.dir > 0 ? 1 - Math.pow(1 - t, 3) : 1 - Math.pow(t, 2.2);
+      if (t >= 1) {
+        const dir = rd.kAnim.dir;
+        rd.k = dir > 0 ? 1 : 0;
+        rd.kAnim = null;
+        if (dir > 0) rd.phase = "read";
+        else {
+          rd.dockFly = { t0: ts, i: rd.idx, p0: [K.kx + 8, K.ky], reopen: rd.reopen };
+          rd.phase = "dock";
+        }
+      }
+    }
+    if (rd.emit) {
+      const t = Math.max(0, Math.min(1, (ts - rd.emit.t0) / 560)), e = 1 - Math.pow(1 - t, 3);
+      rd.emitP = [o.nodeStage.x + rd.swayF + (K.kx - o.nodeStage.x) * e, o.nodeStage.y + (K.ky - o.nodeStage.y) * e, t];
+      if (t >= 1) { rd.emit = null; rd.emitP = null; rd.kAnim = { t0: ts, dir: 1 }; }
+    }
+    if (rd.launch) {
+      const Lc = rd.launch, t = Math.max(0, Math.min(1, (ts - Lc.t0) / 750)), e = t * t * (3 - 2 * t), u = 1 - e;
+      rd.launchP = [u * u * Lc.p0[0] + 2 * u * e * Lc.c[0] + e * e * K.kx, u * u * Lc.p0[1] + 2 * u * e * Lc.c[1] + e * e * K.ky];
+      if (t >= 1) { rd.launch = null; rd.launchP = null; rd.kAnim = { t0: ts, dir: 1 }; }
+    }
+    if (rd.dockFly) {
+      const D = rd.dockFly, t = Math.max(0, Math.min(1, (ts - D.t0) / 1100)), e = t * t * (3 - 2 * t), u = 1 - e;
+      const sat = rd.sats[D.i];
+      const tgt = orbReadRing(o.base + sat.slot);
+      const tg = orbReadTangent(o.base + sat.slot);
+      const cx2 = tgt[0] - tg[0] * 110, cy2 = tgt[1] - tg[1] * 110;
+      rd.dockP = [u * u * D.p0[0] + 2 * u * e * cx2 + e * e * tgt[0], u * u * D.p0[1] + 2 * u * e * cy2 + e * e * tgt[1]];
+      if (t >= 1) {
+        sat.docked = true;
+        sat.noted = true;
+        sat.angle = o.base + sat.slot;
+        rd.dockFly = null;
+        rd.dockP = null;
+        orbReadAfterDock(D.i);
+      }
+    }
+    let rK = 1;
+    if (rd.infall) {
+      const t = Math.max(0, Math.min(1, (ts - rd.infall.t0) / 1500)), e = t * t;
+      rK = 1 - e * 0.855;
+      if (t >= 1) {
+        rd.infall = null;
+        rd.sats.forEach((s) => { s.gone = true; });
+        o.auth = true;
+        o.authT = ts;
+        o.nameUp = false;
+        rd.absorbed = true;
+        if (rd.sealDone) { orbReadFinish(); return; }
+      }
+    }
+    // ---- DOM writes (pointer-inert unless reading) ----
+    if (rd.el) {
+      if (rd.k <= 0) rd.el.style.transform = "scale(0)";
+      // Sway fades out with scale: the forming card breathes with the node,
+      // the page at reading scale sits still (long text must not sway).
+      else rd.el.style.transform = `translate(${(K.cx + rd.swayF * (1 - rd.k)).toFixed(1)}px, ${K.cy.toFixed(1)}px) scale(${(0.012 + 0.988 * rd.k).toFixed(4)})`;
+      rd.el.style.width = K.cw + "px";
+      rd.el.style.pointerEvents = rd.phase === "read" ? "auto" : "none";
+    }
+    if (rd.prevEl) {
+      const showPrev = rd.footOn && (rd.phase === "foot" || rd.phase === "idle") && !rd.infall;
+      if (showPrev) {
+        // The carousel (Michael): the orbit itself turns the pages — the
+        // part passing the ring's right side reads full-size at the lectern,
+        // exactly as it did while being confirmed, minus the buttons. Hover
+        // pins the page; a tap reopens the part for real.
+        let sel = -1, bx = -1e9;
+        rd.sats.forEach((s, i) => {
+          if (!s.docked || s.gone) return;
+          const [x] = orbReadRing(s.angle);
+          if (x > bx) { bx = x; sel = i; }
+        });
+        if (sel >= 0) {
+          if (rd.prevHold && rd.prevI >= 0 && rd.sats[rd.prevI]?.docked) sel = rd.prevI;
+          else if (rd.prevI >= 0 && sel !== rd.prevI && rd.sats[rd.prevI]?.docked) {
+            const cx3 = orbReadRing(rd.sats[rd.prevI].angle)[0];
+            if (bx < cx3 + 8) sel = rd.prevI; // hysteresis — no flutter at the crossing
+          }
+          if (sel !== rd.prevI) { rd.prevI = sel; rd.prevInk = true; }
+          if (rd.prevInk) {
+            rd.prevInk = false;
+            const c = rd.cards[rd.prevI];
+            const esc = L.ctx.esc, t = L.ctx.t;
+            const paras2 = (txt) => String(txt ?? "").split(/\n{2,}|\n/).map((x) => x.trim()).filter(Boolean)
+              .map((x) => `<p>${esc(x)}</p>`).join("");
+            rd.prevEl.innerHTML = `<div class="br7-read-head"><div class="br7-rev-eyebrow">${esc(L.node?.title ?? "")}${c.portrait ? "" : ` · ${esc(t("read_eyebrow", c.unit, rd.prevI + 1, rd.cards.length))}`}</div></div>`
+              + `<div class="br7-read-title">${esc(c.title)}</div>`
+              + (c.portrait ? `<div class="br7-read-body">${paras2(c.portrait.summary)}</div>` : c.bodyHtml)
+              + `<div class="br7-readprev-tap">${esc(t("read_foot_tap"))}</div>`;
+            rd.prevEl.animate?.([{ opacity: 0.15 }, { opacity: 1 }], { duration: 450, easing: "ease-out" });
+          }
+          // the lectern's own place and width — the same card, already turning
+          const W4 = J.stage.clientWidth, H4 = J.stage.clientHeight;
+          const cw4 = orbReadCardW();
+          const h4 = rd.prevEl.getBoundingClientRect().height || 320;
+          rd.prevEl.style.width = cw4 + "px";
+          rd.prevEl.style.left = Math.min(o.nodeStage.x + 218, W4 - cw4 - 42).toFixed(1) + "px";
+          rd.prevEl.style.top = Math.max(88, Math.min(H4 - 160 - h4, o.nodeStage.y - h4 * 0.42)).toFixed(1) + "px";
+          rd.prevEl.style.opacity = "1";
+          rd.prevEl.style.pointerEvents = "auto";
+        }
+      } else {
+        rd.prevEl.style.opacity = "0";
+        rd.prevEl.style.pointerEvents = "none";
+        rd.prevI = -1;
+      }
+    }
+    if (rd.footEl) {
+      // Same place as every other sign: bottom center (the rev foot's spot).
+      const W3 = J.stage.clientWidth, H3 = J.stage.clientHeight;
+      const fx = Math.max(264, Math.min(o.nodeStage.x, W3 - 264));
+      const fh3 = rd.footEl.getBoundingClientRect().height || 100;
+      rd.footEl.style.left = (fx - 240).toFixed(1) + "px";
+      rd.footEl.style.top = (H3 - 18 - fh3).toFixed(1) + "px";
+      rd.footEl.style.opacity = rd.footOn ? "1" : "0";
+      rd.footEl.style.pointerEvents = rd.footOn ? "auto" : "none";
+    }
+    orbReadDraw(ts, dt, rK);
+  }
+  function orbReadDraw(ts, dt, rK) {
+    const o = L.orb, rd = o.read;
+    if (!rd.cv) return;
+    if (rd.cv.width !== Math.round(J.stage.clientWidth * DPR)) orbReadSizeCv();
+    const g = rd.cv.__g || (rd.cv.__g = rd.cv.getContext("2d"));
+    const p = J.paint || {};
+    const W = J.stage.clientWidth, H = J.stage.clientHeight;
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const ink = pcss(p.ink2, 1);
+    const cx0 = o.nodeStage.x + rd.swayF, cy0 = o.nodeStage.y;
+    rd.orbA += ((rd.sats.some((s) => s.docked && !s.gone) || rd.dockFly ? 1 : 0) - rd.orbA) * 0.045;
+    if (rd.orbA > 0.02) {
+      g.save();
+      g.translate(cx0, cy0);
+      g.rotate(REV_TILT);
+      g.strokeStyle = pcss(p.ink2, 0.11 * rd.orbA);
+      g.lineWidth = 1;
+      g.beginPath(); g.ellipse(0, 0, ORB_R * rK, ORB_R * rK * REV_SQ, 0, 0, 7); g.stroke();
+      g.restore();
+    }
+    rd.hitR = [];
+    rd.sats.forEach((sat, i) => {
+      if (!sat.docked || sat.gone) return;
+      if (rd.infall) sat.angle += dt * (6.283 / 9000) * 1.5 * Math.min(12, 1 / (rK * rK)); // energy-gaining infall — see the rev collapse note
+      else sat.angle = o.base + sat.slot;
+      const [x, y, sn] = orbReadRing(sat.angle, rK);
+      const a = sn < -0.12 ? 0.3 : 1, hovered = rd.hover === i;
+      g.save();
+      g.globalAlpha = a;
+      g.beginPath(); g.arc(x, y, hovered ? 4.2 : 3, 0, 7);
+      g.fillStyle = ink;
+      g.fill();
+      const onEntry = x > cx0;
+      const thr = onEntry ? 0.7 : 0.15, ramp = onEntry ? 0.25 : 0.3;
+      let labA = Math.max(0, Math.min(1, (sn - thr) / ramp));
+      if (rd.hover >= 0) labA = hovered ? 1 : 0;
+      if (labA > 0.02 && !rd.infall) {
+        g.globalAlpha = a * labA;
+        g.font = "700 10px Karla, Manrope, sans-serif";
+        g.textAlign = "left";
+        g.textBaseline = "middle";
+        g.shadowColor = pcss(p.ts1, 1);
+        g.shadowBlur = 8;
+        g.fillStyle = ink;
+        g.fillText((READ_NUM[i] ?? String(i + 1)) + (hovered ? " · " + (rd.cards[i]?.title ?? "") : ""), x + 11, y);
+        g.shadowBlur = 0;
+      }
+      g.restore();
+      rd.hitR[i] = rd.infall || o.auth ? [] : [x - 13, y - 13, x + 13, y + 13];
+    });
+    const fly = rd.emitP || rd.dockP || rd.launchP;
+    if (fly) {
+      let r = 5;
+      if (rd.emitP) r = 2 + 3.5 * Math.min(1, rd.emitP[2] * 1.6);
+      g.beginPath(); g.arc(fly[0], fly[1], r, 0, 7);
+      g.fillStyle = ink;
+      g.fill();
+    }
+    if (o.authT) {
+      const el = ts - o.authT;
+      const pigTok = livePaintColor("var(--pig)");
+      if (el < 1900) for (let k = 0; k < 2; k++) {
+        const pr = Math.max(0, Math.min(1, (el - k * 300) / 1600));
+        if (pr <= 0 || pr >= 1) continue;
+        g.beginPath(); g.arc(cx0, cy0, 26 + pr * 130, 0, 7);
+        g.strokeStyle = pcss(pigTok, (1 - pr) * 0.4);
+        g.lineWidth = 1.4;
+        g.stroke();
+      }
+    }
+    const n = rd.sats.filter((s) => s.docked && !s.gone).length;
+    if (n > 0 && !o.auth) {
+      g.font = "700 9.5px Karla, Manrope, sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "alphabetic";
+      g.fillStyle = pcss(p.ink2, 0.55);
+      g.fillText(L.ctx.t("read_circling", n, rd.cards.length), cx0, cy0 + ORB_R * REV_SQ + 34);
+    }
+  }
+  function orbReadHover() {
+    const o = L.orb, rd = o?.read;
+    if (!rd) return false;
+    let hit = -1;
+    if (J.mx !== undefined && !rd.infall && !o.auth) {
+      for (let i = 0; i < rd.sats.length; i++) {
+        const b = rd.hitR[i];
+        if (b && b.length && J.mx >= b[0] && J.mx <= b[2] && J.my >= b[1] && J.my <= b[3]) { hit = i; break; }
+      }
+    }
+    if (hit !== rd.hover) {
+      rd.hover = hit;
+      J.stage.style.cursor = hit >= 0 ? "pointer" : "";
+    }
+    return true;
   }
   function orbRevNameA() {
     const r = L.orb?.rev;
     return r ? Math.max(0, 1 - r.K * 1.6) : 1;
   }
-  function orbRevAmend() {
+  function orbRevNoteSend() {
     const r = L.orb?.rev;
+    const ta = r?.els.foot?.querySelector("textarea[data-rev-notetext]");
+    const text = ta && ta.value.trim();
+    if (!r || !text) return;
+    if (!L.ctx.wsSend({ type: "review_action", action: "feedback", text, path: "candidates" })) return inlineConnLost();
+    r.noteOpen = false;
+    orbRevBuildDom();
+  }
+  /* The pencil at review: the card's own words become textareas in place;
+   * Save sends mechanical edit_field sets — the user's typed words land
+   * exactly where they live, no model in the loop. */
+  function orbRevEditOpen(key) {
+    const o = L.orb, r = o?.rev;
+    if (!r || r.phase !== "reading") return;
+    const c = r.content?.cards.find((x) => x.key === key);
+    const el = r.els.cards[key];
+    if (!c || !c.edits?.length || !el) return;
+    if (!L.ctx.wsLive()) return inlineConnLost();
+    const esc = L.ctx.esc, t = L.ctx.t;
+    r.editKey = key;
+    el.innerHTML = `<div class="br7-rev-eyebrow">${esc(t("pencil_title"))}</div>`
+      + c.edits.map((ed) => `<div class="br7-sat-line">${ed.label ? `<b>${esc(ed.label)}</b>` : ""}`
+        + `<textarea class="br7-sat-ta" data-path="${esc(ed.path)}" rows="${ed.rows ?? 2}">${esc(ed.value)}</textarea></div>`).join("")
+      + `<div class="br7-sat-editacts"><button type="button" class="br7-rev-ghost" data-rev-ecancel>${esc(t("pencil_cancel"))}</button>`
+      + `<button type="button" class="br7-read-pill" data-rev-esave>${esc(t("pencil_save"))}</button></div>`;
+    el.querySelector("textarea")?.focus();
+  }
+  function orbRevEditClose(key, save) {
+    const o = L.orb, r = o?.rev;
+    if (!r || r.editKey !== key) return;
+    const c = r.content?.cards.find((x) => x.key === key);
+    const el = r.els.cards[key];
+    if (save && c && el) {
+      const byPath = Object.fromEntries((c.edits ?? []).map((ed) => [ed.path, ed.value]));
+      let sent = false;
+      for (const ta of el.querySelectorAll("textarea[data-path]")) {
+        const path = ta.dataset.path, v = ta.value.trim();
+        if (!path || !v || v === String(byPath[path] ?? "")) continue;
+        if (!L.ctx.wsSend({ type: "review_action", action: "edit_field", path, value: v })) return inlineConnLost();
+        sent = true;
+      }
+      if (sent) { r.rePulseT = performance.now(); r.rePulseN = key; }
+    }
+    r.editKey = null;
+    if (el && c) {
+      el.innerHTML = c.html + (c.edits?.length
+        ? `<button type="button" class="br7-rev-pencil" data-rev-edit title="${L.ctx.esc(L.ctx.t("pencil_title"))}">✎</button>` : "");
+    }
+  }
+  function orbRevAmend() {
+    const o = L.orb, r = o?.rev;
     if (!r || r.phase !== "reading") return;
     if (!L.ctx.wsLive()) return inlineConnLost();
-    r.phase = "amending";
-    r.chatHidden = false;
-    J.frame?.classList.remove("br7-revout");
+    // One state at a time (Michael): amend rolls the field back to the chat
+    // state — presentation torn down, dots back on the base orbit — and the
+    // amended draft presents afresh when it arrives.
+    for (const n of r.ns) {
+      const s = o.sats[n];
+      if (!s) continue;
+      s.launch = null; s.anim = null; s.k = 0; s.boardFrom = null; s.boardT0 = 0;
+      s.slot = s.angle - o.base;
+    }
+    orbRevTeardown();
     L.composerMode = "amend";
     inlineCompose(true, L.ctx.t("amend_placeholder"));
   }
@@ -2761,45 +3616,56 @@
     if (r.els.foot) { r.els.foot.style.opacity = "0"; r.els.foot.style.pointerEvents = "none"; }
     const N = r.ns.length;
     const hasPlq = !!r.els.plaque;
-    r.ns.forEach((n, i) => L.timers.push(setTimeout(() => {
-      const s = L.orb?.sats[n];
-      if (s) s.anim = { t0: performance.now(), dir: -1 };
-    }, 400 + i * 140)));
-    if (hasPlq) L.timers.push(setTimeout(() => { if (L.orb?.rev) L.orb.rev.plaqueAnim = { t0: performance.now() }; }, 400 + N * 140));
-    L.timers.push(setTimeout(() => {
-      const o2 = L.orb, r2 = o2?.rev;
-      if (!r2) return;
-      // ordered insertion, left→right along the upper arc — each dot enters
-      // nearest its own knot; even-family spacing in chronology order
-      const M = r2.ns.length + (hasPlq ? 1 : 0);
-      const a0 = Math.PI + 0.35;
-      const step = 6.283 / Math.max(1, M);
-      if (hasPlq) r2.plaqueDot = { angle: 0, slot: 0 };
-      const all = [...r2.ns.map((n) => o2.sats[n]), ...(hasPlq ? [r2.plaqueDot] : [])];
-      all.forEach((s, i) => { s.angle = a0 + i * step; s.slot = s.angle - o2.base; });
-      if (hasPlq) {
+    // Slots are assigned up front — ordered insertion, left→right along the
+    // upper arc, even-family spacing in chronology order — and each dot banks
+    // onto the wide ring the moment its OWN card has folded, so the
+    // constellation never stands still while the orbit transforms.
+    const M = N + (hasPlq ? 1 : 0);
+    const a0 = Math.PI + 0.35;
+    const step = 6.283 / Math.max(1, M);
+    r.ns.forEach((n, i) => {
+      const s = o.sats[n];
+      if (s) { s.angle = a0 + i * step; s.slot = s.angle - o.base; s.boardT0 = 0; }
+    });
+    if (hasPlq) r.plaqueDot = { angle: a0 + N * step, slot: a0 + N * step - o.base, boardT0: 0 };
+    r.ns.forEach((n, i) => {
+      L.timers.push(setTimeout(() => {
+        const s = L.orb?.sats[n];
+        if (s) s.anim = { t0: performance.now(), dir: -1 };
+      }, 400 + i * 140));
+      L.timers.push(setTimeout(() => {
+        const r2 = L.orb?.rev, s = L.orb?.sats[n];
+        if (!r2 || !s) return;
+        s.boardFrom = r2.dotP[n] ? [r2.dotP[n][0], r2.dotP[n][1]] : null;
+        s.boardT0 = performance.now();
+        r2.orbitCatch = "wide";
+      }, 400 + i * 140 + 430));
+    });
+    if (hasPlq) {
+      L.timers.push(setTimeout(() => { if (L.orb?.rev) L.orb.rev.plaqueAnim = { t0: performance.now() }; }, 400 + N * 140));
+      L.timers.push(setTimeout(() => {
+        const r2 = L.orb?.rev;
+        if (!r2 || !r2.plaqueDot) return;
         const pb = r2.curB.p;
         if (pb) r2.dotP.p = [pb.x + (r2.lastPlqW || 320) / 2, pb.y + 70, 1];
-      }
-      r2.boardT0 = performance.now();
-      all.forEach((s, i) => {
-        const key = i < r2.ns.length ? r2.ns[i] : "p";
-        s.boardFrom = r2.dotP[key] ? [r2.dotP[key][0], r2.dotP[key][1]] : null;
-      });
-      r2.orbitCatch = "wide";
-    }, 400 + N * 140 + 560));
+        r2.plaqueDot.boardFrom = r2.dotP.p ? [r2.dotP.p[0], r2.dotP.p[1]] : null;
+        r2.plaqueDot.boardT0 = performance.now();
+        r2.orbitCatch = "wide";
+      }, 400 + N * 140 + 430));
+    }
+    const lastBoard = 400 + (hasPlq ? N : Math.max(0, N - 1)) * 140 + 430;
     L.timers.push(setTimeout(() => {
       const r2 = L.orb?.rev;
       if (!r2) return;
       r2.shrinkT0 = performance.now();
       r2.shrinkK0 = r2.K;
       r2.orbitCatch = "shrink";
-    }, 400 + N * 140 + 560 + 2400));
+    }, lastBoard + 1100 + 1500));
     L.timers.push(setTimeout(() => {
       const o2 = L.orb;
       if (!o2?.rev) return;
       o2.collapse = { t0: performance.now() }; // the existing infall + absorb take it home
-    }, 400 + N * 140 + 560 + 2400 + 2000));
+    }, lastBoard + 1100 + 1500 + 2000));
   }
   function orbRevSealDone() {
     const r = L.orb?.rev;
@@ -2864,7 +3730,7 @@
           }
         }
       }
-      if (key === "p" && !r.orbitCatch && !o.collapse) return; // the plaque has no dot until it boards
+      if (key === "p" && !s.boardT0 && !o.collapse) return; // the plaque has no dot until it boards
       if (r.K > 0.02 && !o.collapse && !r.orbitCatch) {
         // departure: burn prograde, leave at the window (the ring's left
         // point, where motion runs upward) — never reversing
@@ -2893,14 +3759,24 @@
         }
       } else {
         r.depT0 = 0;
-        if (o.collapse) s.angle += dt * (6.283 / 9000) * (1 + 2.6 * (1 - rK));
-        else if (r.orbitCatch) s.angle += dt * (6.283 / 14000) * o.orbMul; // pure forward — never a backward sweep
+        if (r.orbitCatch && !o.collapse && !s.boardT0) {
+          // its card is still folding — the dot holds its knot until it banks
+          const kn = LY.knots[key] || { x: o.nodeStage.x, y: o.nodeStage.y };
+          r.dotP[key] = [kn.x + r.swayF, kn.y, 1];
+          return;
+        }
+        // Michael's infall physics: the dot GAINS kinetic energy falling
+        // in — angular momentum conserved, so tangential speed rises ∝ 1/r
+        // and angular speed ∝ 1/r², from a 1.5× kick at the plunge. The cap
+        // only tames the final blur into the sphere.
+        if (o.collapse) s.angle += dt * (6.283 / 9000) * 1.5 * Math.min(12, 1 / (rK * rK));
+        else if (r.orbitCatch) s.angle += dt * (6.283 / 9000) * o.orbMul; // alive through the transform, seamless into the absorption — pure forward, never a backward sweep
         else s.angle += (o.base + s.slot - s.angle) * 0.08;
         const tp = orbRevMix(s.angle, r.K, rK, pull);
         let tx2 = tp[0], ty2 = tp[1];
         if (r.orbitCatch === "wide" && s.boardFrom) {
           // tangent-matched insertion: arrive moving WITH the ring
-          const tb = Math.max(0, Math.min(1, (ts - r.boardT0 - i * 140) / 1100));
+          const tb = Math.max(0, Math.min(1, (ts - (s.boardT0 || ts)) / 1100));
           const eb = tb * tb * (3 - 2 * tb), u = 1 - eb;
           const tg = orbRevTangent(s.angle, r.K);
           const cxp = tp[0] - tg[0] * 110, cyp = tp[1] - tg[1] * 110;
@@ -2908,7 +3784,11 @@
           ty2 = u * u * s.boardFrom[1] + 2 * u * eb * cyp + eb * eb * tp[1];
         }
         const cur = r.dotP[key];
-        r.dotP[key] = cur ? [cur[0] + (tx2 - cur[0]) * 0.12, cur[1] + (ty2 - cur[1]) * 0.12, tp[2]] : [tx2, ty2, tp[2]];
+        // A boarded dot RIDES the ring — exact position, no trailing lerp:
+        // easing here made satellites lag behind the transforming orbit.
+        const snap = (r.orbitCatch || o.collapse) && (!s.boardFrom || ts - (s.boardT0 || 0) >= 1100);
+        r.dotP[key] = !cur || snap ? [tx2, ty2, tp[2]]
+          : [cur[0] + (tx2 - cur[0]) * 0.12, cur[1] + (ty2 - cur[1]) * 0.12, tp[2]];
       }
     });
     // ---- sanctioned DOM writes: pointer-inert cards + plaque + foot ----
@@ -2928,8 +3808,10 @@
         sc *= 1 - 0.05 * Math.sin(Math.PI * (ts - r.rePulseT) / 500);
       }
       el.style.width = B.w + "px";
-      el.style.transform = `translate(${(cb.x + r.swayF).toFixed(1)}px, ${cb.y.toFixed(1)}px) scale(${sc.toFixed(4)})`;
+      // Sway fades out as the card reaches reading scale — text sits still.
+      el.style.transform = `translate(${(cb.x + r.swayF * (1 - k)).toFixed(1)}px, ${cb.y.toFixed(1)}px) scale(${sc.toFixed(4)})`;
       el.style.opacity = overlaying ? "0.3" : "1";
+      el.style.pointerEvents = r.phase === "reading" && k >= 0.99 && !overlaying ? "auto" : "none";
     });
     if (r.els.picker) {
       const k1 = o.sats[r.ns[0]]?.k ?? 0;
@@ -2937,7 +3819,7 @@
       const on = cb && B && k1 > 0.02 && r.phase !== "sealing";
       if (on) {
         r.els.picker.style.width = B.w + "px";
-        r.els.picker.style.transform = `translate(${(cb.x + r.swayF).toFixed(1)}px, ${(cb.y + B.h + 14).toFixed(1)}px)`;
+        r.els.picker.style.transform = `translate(${(cb.x + r.swayF * (1 - k1)).toFixed(1)}px, ${(cb.y + B.h + 14).toFixed(1)}px)`;
         r.els.picker.style.opacity = (k1 * (overlaying ? 0.3 : 1)).toFixed(3);
       } else r.els.picker.style.opacity = "0";
       r.els.picker.style.pointerEvents = on && !overlaying ? "auto" : "none";
@@ -2956,7 +3838,7 @@
         if (t >= 1) pop = 0;
       }
       r.els.plaque.style.width = LY.plq.w + "px";
-      r.els.plaque.style.transform = `translate(${(pb.x + r.swayF).toFixed(1)}px, ${(pb.y + (1 - r.plaqueK) * 12).toFixed(1)}px) scale(${psc.toFixed(4)})`;
+      r.els.plaque.style.transform = `translate(${(pb.x + r.swayF * (1 - r.plaqueK)).toFixed(1)}px, ${(pb.y + (1 - r.plaqueK) * 12).toFixed(1)}px) scale(${psc.toFixed(4)})`;
       r.els.plaque.style.opacity = pop.toFixed(3);
     }
     if (r.els.foot && LY.foot) {
@@ -3118,6 +4000,9 @@
     const paras = String(story ?? "").split(/\n{2,}|\n/).map((p) => p.trim()).filter(Boolean);
     const a = document.createElement("article");
     a.className = "br7-news-clip";
+    // A short story can't fill two columns — the balancer defers the floated
+    // drop cap to column 2 while the text stays in column 1. One column then.
+    if (paras.join(" ").length < 90) a.classList.add("br7-news-short");
     a.dataset.frozen = "";
     if (ctx.lang) a.lang = ctx.lang;
     a.innerHTML =
@@ -3136,6 +4021,7 @@
     if (!box) return null;
     const d = document.createElement("div");
     d.className = `br7-${kind}`;
+    if (L.segView) d.classList.add("br7-seghid"); // belongs to "now", shown on return
     if (html !== undefined) d.innerHTML = html;
     else d.textContent = text;
     box.appendChild(d);
@@ -3206,11 +4092,6 @@
   /* Message dots retired (Michael 2026-08-28): the thread no longer counts
    * turns. Only the big authorize knot lands here — card-bound knots (the
    * wall's, the review's) have their own paths. */
-  function pushKnot(big) {
-    if (!big) return;
-    L.knots.push([NY(L.idx) + 52 + (L.knotN + 1) * 46, big]);
-  }
-
   /**
    * A lost connection is a pause, not an exit. The words are all saved and
    * the engine resumes exactly where it stood (a pending answer gets judged,
@@ -3281,7 +4162,7 @@
       // silently swallowed. The next review payload rebuilds them fresh.
       q7(".br7-msgs")?.querySelector("[data-review]")
         ?.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-    } else pushKnot(false);
+    }
     showThink(1); // the counselor is reading — cleared by whatever arrives next
   }
 
@@ -3329,7 +4210,7 @@
    * (first run on a cold font cache, i.e. every new Windows install). Bump
    * the generation when fonts settle so every cache recomputes once. */
   let fontGen = 0;
-  document.fonts?.ready?.then(() => { fontGen++; layoutHangs(); }).catch(() => {});
+  document.fonts?.ready?.then(() => { fontGen++; }).catch(() => {});
 
   /* Greedy word-wrap against the current ctx font; cached by the caller. */
   function wrapLines(g, text, maxW) {
@@ -3616,7 +4497,6 @@
     wrap.style.maxWidth = "400px";
     wrap.innerHTML = `<div class="br7-review">${parts.join("")}</div>`;
     box.appendChild(wrap);
-    dockCardsIn(wrap); // sister/clipping cards dock to the string here too
     box.scrollTop = box.scrollHeight;
 
     wrap.querySelectorAll("[data-alt]").forEach((b) =>
@@ -3755,7 +4635,6 @@
       resetButton(ctx) +
       `<button class="br7-act accent" data-continue>${ctx.esc(t("braid_continue"))}</button></div>`;
     box.appendChild(wrap);
-    dockCardsIn(wrap); // sister/clipping cards dock to the string here too
     box.scrollTop = box.scrollHeight;
     if (hasRecord) {
       wrap.querySelector("[data-whisper]").addEventListener("click", toggleHist);
@@ -3790,7 +4669,6 @@
     const acts = wrap?.querySelector(".br7-acts");
     if (acts) acts.remove();
     inlineMsg("woven", ctx.t("braid_woven_in"));
-    pushKnot(true);
     L.timers.push(setTimeout(() => {
       ctx.closeWs();
       inlineClose();
@@ -3870,10 +4748,45 @@
       // falls through to the editable card for re-authorization.
       if (L.reviewing && payload.existing) {
         L.firstReview = false;
+        // A woven field node re-presents as its field — the record IS the
+        // constellation (interview nodes) or the carousel (readings): every
+        // part circling, presented as it passes the lectern, wearing the
+        // record foot. An edit re-drafts and the normal review flow takes
+        // over. Narrow stages keep the in-column passage.
+        if (payload.draft && payload.mode !== "candidates" && READ_NODES.has(L.node?.id)
+          && (L.orb?.read || orbReadGate())) {
+          L.review = { payload, currentText: "", edited: false };
+          L.composerMode = "answer";
+          inlineCompose(false);
+          q7(".br7-msgs")?.querySelector("[data-review]")?.remove();
+          orbReadPresent(payload, true);
+          return;
+        }
+        if ((payload.draft || payload.mode === "candidates") && REV_NODES.has(L.node?.id)
+          && (L.orb?.rev || orbRevGate())) {
+          L.review = { payload, currentText: payload.candidates?.[0] ?? "", edited: false };
+          L.composerMode = "answer";
+          inlineCompose(false);
+          orbRevPresent(payload);
+          return;
+        }
         buildInlinePassage(payload);
         return;
       }
       L.firstReview = false;
+      // Derived nodes: the induction readings (handoff 6) — one card at a
+      // time at the lectern, confirmed into orbit. Narrow/reduced falls back
+      // to the in-column review.
+      if (payload.draft && payload.mode !== "candidates" && READ_NODES.has(L.node?.id)
+        && (L.orb?.read || orbReadGate())) {
+        L.review = { payload, currentText: "", edited: false };
+        L.editing = false;
+        L.composerMode = "answer";
+        inlineCompose(false);
+        q7(".br7-msgs")?.querySelector("[data-review]")?.remove();
+        orbReadPresent(payload);
+        return;
+      }
       // Interview nodes: with room, the draft presents as the expanded
       // constellation (handoff 5, unified across the interview — entities,
       // clippings, sliced objects). A narrow stage or reduced motion keeps
@@ -3899,126 +4812,17 @@
     },
     done(outcome) {
       if (outcome === "authorized") {
-        // The field review runs its own seal ceremony and calls the chat
-        // seal only after the absorption lands.
-        if (L.orb?.rev) orbRevSealDone();
+        // The field surfaces run their own seal ceremonies and call the
+        // chat seal only after the absorption lands.
+        if (L.orb?.read) orbReadSealDone();
+        else if (L.orb?.rev) orbRevSealDone();
         else { orbAuthorize(); inlineSeal(); }
       } else inlineMsg("note", L.ctx.t("session_saved", outcome));
     },
-    /* Slots-mode live card: one clipping per story, keyed by n, updating in
-     * place as its slots fill — frozen (drop cap and all) when complete. */
+    /* Slots-mode live card: every capture is a satellite — the orbit is
+     * the one grammar (models, favorites, recollections, motto alike). */
     cardState(state) {
-      // Named nodes capture as satellites (handoff 4): frameless words beside
-      // the node, docking to orbit — never cards, never thread knots.
-      if (ORB_NODES.has(L.node?.id)) return orbCardState(state);
-      const box = q7(".br7-msgs");
-      if (!box) return;
-      const t = L.ctx.t;
-      const esc = L.ctx.esc;
-      const started = Boolean((state.values.body ?? "").trim() || (state.title ?? "").trim());
-      let fresh;
-      if (!started) {
-        // The waiting frame: a place held open — a choice, not a debt.
-        fresh = document.createElement("article");
-        fresh.className = "br7-news-clip br7-news-wait";
-        const noteKey = { early_recollections: "er_harvest", role_models: "rm_harvest", favorite_media: "media_harvest" }[L.node?.id];
-        const harvest = noteKey && (state.done ?? 0) >= state.count - 1
-          ? `<span class="br7-news-harvest">${esc(t(noteKey))}</span>` : "<span></span>";
-        fresh.innerHTML =
-          `<div class="br7-news-eyebrow">${esc(t("news_wait_eyebrow", state.heading.split("/")[0].trim()))}</div>`
-          + `<div class="br7-news-ghostline"></div><div class="br7-news-ghostline"></div><div class="br7-news-ghostline"></div>`
-          + `<div class="br7-news-waitfoot"><button type="button" class="br7-news-act" data-wait-skip>${esc(t("braid_skip_step"))}</button>${harvest}</div>`;
-        fresh.querySelector("[data-wait-skip]").addEventListener("click", () => {
-          if (!L.open || L.closing) return;
-          if (!L.ctx.wsSend({ type: "answer", text: "/skip" })) return inlineConnLost();
-          inlineMsg("user", t("braid_skip_step"));
-        });
-      } else if (L.node?.id === "early_recollections") {
-        const card = {
-          title: state.values.headline ?? "",
-          heading: state.heading,
-          n: state.n,
-          count: state.count,
-          fields: [
-            { label: "body", value: state.values.body ?? "" },
-            { label: "feeling", value: state.values.feeling ?? "" },
-          ],
-        };
-        fresh = erClippingEl(card, L.ctx);
-        if (!fresh) return;
-        if (!state.complete) {
-          fresh.removeAttribute("data-frozen");
-          fresh.classList.add("is-filling");
-          if (!card.title) {
-            // The ghost headline slot — tomorrow's, in the display cut.
-            const hl = fresh.querySelector(".br7-news-hl");
-            if (hl) { hl.textContent = t("er_slotghost"); hl.classList.add("is-ghost"); }
-          }
-        }
-      } else {
-        // Named nodes: the sister card fills itself — gallery label for the
-        // models, catalog card for the favorites — via the shared renderer.
-        const v = state.values;
-        let frag;
-        if (L.node?.id === "favorite_media") {
-          frag = { media: [{ title: state.title ?? "", named_order: state.n, attractions: v.attractions ? [v.attractions] : [] }] };
-        } else {
-          frag = { models: [{
-            name: state.title ?? "",
-            named_order: state.n,
-            descriptors: v.admire ? [{ text: v.admire, spoken_order: 1 }] : [],
-            similarities: v.same ? [v.same] : [],
-            differences: v.different ? [v.different] : [],
-          }] };
-        }
-        fresh = document.createElement("div");
-        fresh.className = "br7-capture";
-        fresh.innerHTML = L.ctx.renderFields(frag, Object.values(v).filter(Boolean), [], { playbook: L.node?.id, total: state.count });
-        if (!state.complete) fresh.classList.add("is-filling");
-        // Frozen means frozen once: without the mark, every wall re-push of a
-        // complete card would replay the freeze (and its whisper).
-        else fresh.dataset.frozen = "";
-        const inner = fresh.querySelector(".br7-gal, .br7-cat");
-        if (inner && !state.complete) inner.classList.add("is-filling");
-      }
-      fresh.dataset.cardN = String(state.n);
-      // Mount on the string wall when the stage has room (handoff state 20);
-      // the chat column stays the narrow-viewport fallback.
-      const host = hangHost();
-      const row = host ? hangRowFor(host, state.n) : null;
-      const prev = row ? row.firstElementChild
-        : box.querySelector(`[data-card-n="${state.n}"]`);
-      const froze = state.complete && prev && !prev.hasAttribute("data-frozen");
-      if (froze) fresh.classList.add("is-freezing"); // one-shot going-to-print
-      if (row) {
-        row.replaceChildren(fresh);
-        box.querySelector(`[data-card-n="${state.n}"]`)?.remove(); // stale fallback copy
-      } else {
-        L.hangs?.querySelector(`.br7-hangrow[data-n="${state.n}"]`)?.remove();
-        if (prev) prev.replaceWith(fresh);
-        else box.appendChild(fresh);
-      }
-      L.newsEls ??= {};
-      L.newsKnots ??= {};
-      L.newsEls[state.n] = fresh.querySelector?.(".br7-gal, .br7-cat, .br7-news-clip") ?? fresh;
-      if (fresh.classList.contains("br7-news-clip")) L.newsEls[state.n] = fresh;
-      // Knot lifecycle: no dot while waiting; an open pigment ring once the
-      // story is kept; filled at freeze. Doneness needs no counter.
-      if (started && L.newsKnots[state.n] == null) {
-        const nn = ++L.knotN;
-        L.newsKnots[state.n] = L.knots.length;
-        L.knots.push([NY(L.idx) + 52 + nn * 46, false, state.complete ? "pig" : "ring"]);
-      }
-      const ki = L.newsKnots[state.n];
-      if (state.complete && ki != null && L.knots[ki]) L.knots[ki][2] = "pig";
-      if (froze) {
-        const goneKey = { role_models: "rm_gone_print", favorite_media: "media_gone_print" }[L.node?.id] ?? "er_gone_print";
-        inlineMsg("note", t(goneKey));
-      }
-      if (row) {
-        layoutHangs();
-        requestAnimationFrame(layoutHangs); // heights settle after paint
-      } else pinBottom(box);
+      orbCardState(state);
     },
     closed() {
       if (!L.open || L.closing) return;
@@ -4040,13 +4844,8 @@
     L.ctx = ctx;
     L.node = node;
     L.idx = j;
-    L.knots = [];
-    L.knotN = 0;
-    L.newsKnots = {};
-    L.newsEls = {};
-    L.hangs?.remove();
-    L.hangs = null;
-    if (L.orb) { orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    if (L.orb) { orbReadTeardown(); orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    L.segs = null; L.segView = 0; q7(".br7-segnav")?.remove();
     if (J.stage) { J.stage.style.cursor = ""; delete J.stage.dataset.orbup; }
     L.review = null;
     L.editing = false;
@@ -4073,12 +4872,6 @@
     // recede) — it is the only thing left naming the step you are inside.
     const lb = J.strip.querySelector(`.br-label[data-i="${j}"]`);
     if (lb) lb.dataset.cur = "1";
-    const svg = J.strip.querySelector("svg");
-    if (svg && !svg.querySelector("[data-knots]")) {
-      const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
-      g.setAttribute("data-knots", "");
-      svg.appendChild(g);
-    }
     J.sx = Math.max(-420, Math.min(100, 250 - anchorFor(j).nx));
     layout();
 
@@ -4122,9 +4915,7 @@
             if (!L.open || L.gen !== my) return;
             L.record = saved.exchange ?? []; // kept for the transcript toggle
             for (const e of L.record) {
-              if (e.speaker === "user") pushKnot(false);
             }
-            pushKnot(true); // the authored end-knot
           }
         } catch { /* no recording — no knots */ }
       }
@@ -4141,12 +4932,11 @@
             if (e.card) {
               const d = captureCardEl(e.card, ctx, node.id);
               const box = q7(".br7-msgs");
-              if (box && d) { box.appendChild(d); pinBottom(box); dockCard(d.classList.contains("br7-capture") ? (d.firstElementChild ?? d) : d); }
+              if (box && d) { box.appendChild(d); pinBottom(box); }
               continue;
             }
             const d = inlineMsg(e.speaker === "user" ? "user" : "say", e.text);
             if (d) d.style.animation = "none";
-            if (e.speaker === "user") pushKnot(false);
           }
           inlineMsg("note", ctx.t("resumed_note"));
           resuming = true;
@@ -4175,16 +4965,9 @@
     if (J.frame) delete J.frame.dataset.sess;
     if (J.strip) {
       J.strip.querySelectorAll("[data-cur]").forEach((el) => { delete el.dataset.cur; });
-      const kg = J.strip.querySelector("[data-knots]");
-      if (kg) kg.innerHTML = "";
     }
-    L.knots = [];
-    L.knotN = 0;
-    L.newsKnots = {};
-    L.newsEls = {};
-    L.hangs?.remove();
-    L.hangs = null;
-    if (L.orb) { orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    if (L.orb) { orbReadTeardown(); orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    L.segs = null; L.segView = 0; q7(".br7-segnav")?.remove();
     if (J.stage) { J.stage.style.cursor = ""; delete J.stage.dataset.orbup; }
     L.reviewing = false;
     L.firstReview = false;
@@ -4212,13 +4995,8 @@
     L.review = null;
     L.reviewing = false;
     L.firstReview = false;
-    L.knots = [];
-    L.knotN = 0;
-    L.newsKnots = {};
-    L.newsEls = {};
-    L.hangs?.remove();
-    L.hangs = null;
-    if (L.orb) { orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    if (L.orb) { orbReadTeardown(); orbRevTeardown(); orbBlockClear(); L.orb = null; }
+    L.segs = null; L.segView = 0; q7(".br7-segnav")?.remove();
     if (J.stage) { J.stage.style.cursor = ""; delete J.stage.dataset.orbup; }
     J.sess = false;
     J.sx = 0;
@@ -4789,7 +5567,7 @@
     /** Close any live inline session (ws included) — called by the app when
      * the braid stops being the active journey surface. */
     abortSession() { if (L.open) inlineAbort(); },
-    _debug: () => ({ orb: L.orb ? { nameP: +L.orb.nameP.toFixed(3), nameUp: L.orb.nameUp, base: +L.orb.base.toFixed(3), sats: Object.keys(L.orb.sats), phases: Object.values(L.orb.sats).map((s2) => s2.phase), rev: L.orb.rev ? { K: +L.orb.rev.K.toFixed(3), phase: L.orb.rev.phase, launchMul: +L.orb.rev.launchMul.toFixed(2), catch: L.orb.rev.orbitCatch, launched: L.orb.rev.ns.map((n2) => Boolean(L.orb.sats[n2]?.launch)), ks: L.orb.rev.ns.map((n2) => +(L.orb.sats[n2]?.k ?? -1).toFixed(2)), angles: L.orb.rev.ns.map((n2) => +(L.orb.sats[n2]?.angle ?? 0).toFixed(2)) } : null } : null, raf: J.raf, sOpen: S.open, lOpen: L.open, sess: J.sess, sx: J.sx, focus: J.focus, status: J.status.join(","), knots: L.knots.length, syncs: J._syncs || 0, syncSkips: J._syncSkips || 0, merge: Boolean(J.merge), pendingNext: J.pendingNext, hov: J.hovOn, hovK: J.hovK, nameP: J.nameP, ov: J.ov, ovWake: J.ovWake, ovKind: J.ovKind, ovHold: ovHold(), wake: !!J.wake, think: !!J.think, sat: J.sat ? (J.sat.offT ? "fading" : "on") : null, thinkIdx: J.think && J.ctx ? (J.think.i + Math.floor(Math.max(0, (performance.now() - J.think.t0) / 2000))) % J.ctx.t("braid_think_pool").length : null }),
+    _debug: () => ({ orb: L.orb ? { nameP: +L.orb.nameP.toFixed(3), nameUp: L.orb.nameUp, base: +L.orb.base.toFixed(3), sats: Object.keys(L.orb.sats), phases: Object.values(L.orb.sats).map((s2) => s2.phase), rev: L.orb.rev ? { K: +L.orb.rev.K.toFixed(3), phase: L.orb.rev.phase, launchMul: +L.orb.rev.launchMul.toFixed(2), catch: L.orb.rev.orbitCatch, launched: L.orb.rev.ns.map((n2) => Boolean(L.orb.sats[n2]?.launch)), ks: L.orb.rev.ns.map((n2) => +(L.orb.sats[n2]?.k ?? -1).toFixed(2)), angles: L.orb.rev.ns.map((n2) => +(L.orb.sats[n2]?.angle ?? 0).toFixed(2)) } : null } : null, raf: J.raf, sOpen: S.open, lOpen: L.open, sess: J.sess, sx: J.sx, focus: J.focus, status: J.status.join(","), syncs: J._syncs || 0, syncSkips: J._syncSkips || 0, merge: Boolean(J.merge), pendingNext: J.pendingNext, hov: J.hovOn, hovK: J.hovK, nameP: J.nameP, ov: J.ov, ovWake: J.ovWake, ovKind: J.ovKind, ovHold: ovHold(), wake: !!J.wake, think: !!J.think, sat: J.sat ? (J.sat.offT ? "fading" : "on") : null, thinkIdx: J.think && J.ctx ? (J.think.i + Math.floor(Math.max(0, (performance.now() - J.think.t0) / 2000))) % J.ctx.t("braid_think_pool").length : null }),
     _frame: (ts) => { if (J.loop) J.loop(ts); },
   };
 })();

@@ -33,6 +33,12 @@ invalidates:
 induce:
   steps:
     - id: analyze
+      # Self-consistency (Michael): three calls at different temperatures,
+      # the most frequent RIASEC code wins — one sampling flip no longer
+      # rewrites the filing key.
+      consistency:
+        n: 3
+        field: riasec
       task: >
         From the favorite_media artifact, describe the user's preferred
         occupational settings along the book's four dimensions — the places they

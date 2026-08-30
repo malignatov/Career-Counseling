@@ -38,6 +38,8 @@ induce:
       task: >
         Compose a second-person character sketch of four to eight sentences,
         addressed to the user ("You are…"), from the role_models artifact.
+        Write it as two or three short paragraphs separated by blank lines —
+        never one solid block.
         Anchor it on the primacy trait (weight it most) and the repeated
         traits. Quote the user's descriptor words rather than substituting
         synonyms. Show with concrete phrasing instead of abstract labels. If a
@@ -47,6 +49,12 @@ induce:
         than smoothing it over. Name explicitly how the anchor trait may also
         work against the user in their present situation — the admired
         strength read honestly as the very thing that can keep them stuck.
+        That shadow-side reading applies ONLY to the admired anchor trait —
+        never to the ways the user says they DIFFER from their models: a
+        stated difference is a chosen divergence, how they define themselves
+        apart, not a lack — unless their own wording marks it as one
+        ("haven't found … yet"). Never recast a difference as something the
+        user is missing or still searching for.
         Never add a trait the user did not state.
       model_tier: large
       output_schema:

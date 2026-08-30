@@ -850,6 +850,7 @@
    body, no drop cap — an extract, not the full telling. */
 .br7-news-record { display: flex; flex-direction: column; gap: 14px; }
 .br7-news-clip.is-abstract .br7-news-body { column-count: 1; }
+.br7-news-clip.br7-news-short .br7-news-body { column-count: 1; }
 
 /* ── sister artifacts (design states 17/18) ──────────────────────────
    Museum wall labels for role models, library catalog cards for media —
@@ -886,48 +887,6 @@
    the client's words are the default ink, not an annotation. */
 .br7-news-clip mark, .br7-gal mark, .br7-cat mark { background: none; color: inherit; }
 
-/* ── the wall (design state 20) ─────────────────────────────────────
-   Waiting frame: dashed, three ghost rules, skip + the harvest line.
-   Filling frame: the ghost headline slot in the display cut, a thin
-   hairline instead of the oxford, no drop cap — print comes later. */
-.br7-news-wait { border-style: dashed; }
-.br7-news-eyebrow { font: 700 10px/1.4 Karla, Manrope, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--t4note); }
-.br7-news-ghostline { border-top: 1px solid var(--hair); margin: 16px 0 0; }
-.br7-news-waitfoot { display: flex; justify-content: space-between; align-items: baseline; margin-top: 16px; gap: 10px; }
-.br7-news-act { background: none; border: none; padding: 2px 0; font: 700 10px/1.4 Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4sub); cursor: pointer; }
-.br7-news-act:hover { color: var(--t4ink); text-decoration: underline dotted 1px; text-underline-offset: 3px; }
-.br7-news-act:focus-visible { outline: 1.5px solid var(--acc); outline-offset: 3px; border-radius: 4px; }
-.br7-news-harvest { font: italic 400 12px/1.5 Lora, serif; color: var(--t4note); }
-.br7-news-hl.is-ghost {
-  font-family: var(--hface); font-weight: 700; font-size: 25px; line-height: 1.15;
-  letter-spacing: -.01em; text-transform: none; color: var(--t4note); opacity: .55;
-  border-bottom: 1px dashed var(--hair2); padding-bottom: 8px;
-}
-.br7-news-clip.is-filling .br7-news-oxford { border-top: 1px solid var(--hair2); }
-.br7-news-clip.is-filling .br7-news-oxford::after { display: none; }
-
-/* ── the string wall (handoff 3, states 16/20): capture cards hang LEFT of
-   the node's thread, cascading with its drift — knot on the string, ~55px
-   dotted leader to the card's string-side edge, both strip-drawn from live
-   rects. The chat column stays untouched on the right; narrow viewports
-   fall back to it entirely (the layer is simply never mounted). ── */
-.br7-hangs {
-  position: absolute; left: 0; top: 0; bottom: 0; z-index: 55;
-  pointer-events: none; overflow: hidden;
-  opacity: 0; transition: opacity .8s ease .45s;
-}
-.br7-hangs.is-on { opacity: 1; }
-.br7-hangs.is-scroll { overflow-y: auto; scrollbar-width: none; pointer-events: auto; }
-.br7-hangs::-webkit-scrollbar { display: none; }
-.br7-hangrow { position: absolute; pointer-events: auto; }
-.br7-hangrow > .br7-news-clip, .br7-hangrow > .br7-capture { width: 100%; max-width: none; margin: 0; box-sizing: border-box; }
-/* Cards float over the receded field — they need their own paper. */
-.br7-hangrow .br7-news-clip, .br7-hangrow .br7-gal, .br7-hangrow .br7-cat { background: var(--t4bg); }
-/* The stage cut (mock: compact padding, 25px headline). */
-.br7-hangrow .br7-news-clip { padding: 18px 20px 16px; }
-.br7-hangrow .br7-news-hl { font-size: 25px; }
-.br7-hangrow .br7-news-record { margin-top: 0; }
-
 /* ── satellites (handoff 4): frameless capture beside the node. No card
    perimeter — the words breathe with the sway on a paper halo; the dotted
    leader, the dots, the earned orbit line and the absorption are all strip
@@ -938,7 +897,53 @@
   /* the growing card eases left as details widen it (right-edge anchored) */
   transition: left .8s ease;
 }
+/* The pencil needs a pointer: recalled and editing blocks accept events. */
+.br7-satcap[data-stage="hover"], .br7-satcap[data-stage="edit"], .br7-satcap[data-stage="fill"] { pointer-events: auto; }
 .br7-satcap-in { animation: satBud .5s both; }
+.br7-sat-pencil {
+  border: 0; background: none; cursor: pointer; padding: 0 0 0 8px;
+  font: 400 12px/1 Lora, serif; color: var(--t4note); opacity: .55; vertical-align: baseline;
+}
+.br7-sat-pencil:hover { opacity: 1; }
+.br7-sat-ta {
+  display: block; width: 100%; margin-top: 3px; padding: 4px 6px;
+  border: 1px solid var(--hair); border-radius: 6px; background: transparent;
+  font: 400 13px/1.5 Lora, serif; color: var(--t4ink); resize: vertical;
+}
+.br7-sat-ta:focus { outline: none; border-color: var(--t4note); }
+.br7-sat-editacts { display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px; align-items: center; }
+.br7-rev-noterow { display: flex; gap: 8px; align-items: flex-end; margin: 10px 0 2px; }
+.br7-rev-noterow .br7-sat-ta { flex: 1; }
+/* Per-story chat pages: a finished story's exchange slides away with its dot. */
+.br7-segout { transition: opacity .6s ease, transform .6s ease; opacity: 0; transform: translateX(56px); }
+.br7-seghid { display: none; }
+.br7-segnav { display: flex; gap: 8px; flex-wrap: wrap; padding: 2px 0 8px; }
+.br7-segbtn {
+  border: 0; background: none; cursor: pointer; padding: 2px 4px;
+  font: 700 10px/1.4 Karla, Manrope, sans-serif; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--t4note);
+}
+.br7-segbtn:hover, .br7-segbtn.is-on { color: var(--t4ink); }
+.br7-segbtn.is-now { color: var(--t4sub); }
+/* ER capture block: the borderless clipping face. */
+.br7-sat-date { font: italic 400 12.5px/1.5 Lora, serif; color: var(--t4note); margin-top: 6px; }
+.br7-sat-news { margin-top: 8px; }
+.br7-sat-news p { font: 400 13px/1.6 Lora, serif; color: var(--t4body); margin: 0 0 .6em; text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
+.br7-sat-news p:last-child { margin: 0; }
+.br7-rev-pencil {
+  position: absolute; top: 4px; right: 6px;
+  border: 0; background: none; cursor: pointer; padding: 2px 4px;
+  font: 400 12px/1 Lora, serif; color: var(--t4note); opacity: 0;
+  transition: opacity .25s;
+}
+.br7-revcard:hover .br7-rev-pencil, .br7-readcard:hover .br7-read-pencil { opacity: .6; }
+.br7-rev-pencil:hover { opacity: 1 !important; }
+.br7-read-pencil {
+  border: 0; background: none; cursor: pointer; padding: 0 4px;
+  font: 400 13px/1 Lora, serif; color: var(--t4note); opacity: 0;
+  transition: opacity .25s;
+}
+.br7-read-pencil:hover { opacity: 1 !important; }
 .br7-sat-eyebrow { font: 700 10px Karla, Manrope, sans-serif; letter-spacing: .14em; text-transform: uppercase; color: var(--t4note); }
 .br7-sat-name { font: 600 20px/1.15 Lora, serif; color: var(--t4ink); margin-top: 8px; }
 .br7-sat-line { font: italic 500 13.5px/1.5 Lora, serif; color: var(--t4body); margin-top: 7px; animation: satBud .45s both; }
@@ -1035,3 +1040,74 @@
   padding: 8px 10px; font: italic 500 13.5px/1.5 Lora, serif; color: var(--t4ink);
   outline: none; caret-color: var(--acc);
 }
+
+/* ── the induction readings (handoff 6): the lectern card — one movement at
+   a time at true reading scale, the client's quotes set apart, the fenced
+   amend inline. Pointer-active only while reading. ── */
+.br7-readcard {
+  position: absolute; left: 0; top: 0; z-index: 56;
+  color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  transform-origin: -16px 38%; will-change: transform;
+  /* Safety net only — long fields split into PART cards before this bites. */
+  max-height: min(78vh, 760px); overflow-y: auto;
+}
+.br7-read-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.br7-read-headacts { display: inline-flex; align-items: baseline; gap: 10px; }
+.br7-read-eta { min-height: 140px; font-size: 15px; line-height: 1.55; }
+/* The carousel: the orbit turns the pages — the part passing the ring's
+   right side reads full-size at the lectern, exactly as while confirming. */
+.br7-readprev {
+  position: absolute; z-index: 54; cursor: pointer;
+  color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  transition: opacity .5s ease;
+  max-height: min(72vh, 700px); overflow-y: auto;
+}
+.br7-readprev-tap { font: 700 9.5px/1.4 Karla, Manrope, sans-serif; letter-spacing: .13em; text-transform: uppercase; color: var(--t4note); margin-top: 12px; opacity: .8; }
+/* The unfolded portrait: movement sections inside the miniature card. */
+.br7-read-sec { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--hair); }
+.br7-read-sectitle { font: 600 17px/1.3 Lora, serif; color: var(--t4ink); margin-bottom: 6px; }
+.br7-read-foldrow { margin-top: 14px; }
+.br7-read-title { font: 600 24px/1.2 Lora, serif; color: var(--t4ink); margin-top: 10px; }
+.br7-read-body { margin-top: 12px; }
+.br7-read-body p { font: 400 16.5px/1.62 Lora, serif; color: var(--t4ink); margin: 8px 0 0; text-wrap: pretty; }
+.br7-read-body p:first-child { margin-top: 0; }
+.br7-read-sub { font: 600 14px/1.4 Lora, serif; color: var(--t4ink); margin: 10px 0 0; }
+.br7-read-body mark, .br7-readcard mark {
+  background: none; color: inherit;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--t4ink) 40%, transparent);
+}
+.br7-read-quote { position: relative; margin-top: 14px; padding-left: 24px; }
+.br7-read-qmark { position: absolute; left: 0; top: -4px; font: italic 600 30px Lora, serif; color: var(--t4cnt2); }
+.br7-read-qtext {
+  font: italic 600 16px/1.55 Lora, serif; color: var(--t4ink2);
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--t4ink) 40%, transparent);
+}
+.br7-read-qtag { font: 700 9px Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4cnt2); margin-left: 8px; }
+.br7-read-amend { margin-top: 16px; border-top: 1px solid var(--t4bd); padding-top: 12px; }
+.br7-read-fence { font: 400 11px Karla, Manrope, sans-serif; color: var(--t4cnt2); }
+.br7-read-amendrow { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.br7-read-ta {
+  flex: 1; min-width: 0; background: none; border: none; outline: none; resize: none;
+  padding: 4px 0; font: 400 14px/1.5 Karla, Manrope, sans-serif; color: var(--t4ink);
+  caret-color: var(--acc);
+}
+.br7-read-up {
+  width: 32px; height: 32px; border-radius: 99px; border: none; flex: none;
+  background: var(--acc); color: var(--acc-ink); font: 700 14px Karla, Manrope, sans-serif; cursor: pointer;
+}
+.br7-read-acts { display: flex; align-items: center; gap: 18px; margin-top: 18px; }
+.br7-read-pill {
+  border: 1px solid color-mix(in srgb, var(--t4ink) 40%, transparent); border-radius: 99px;
+  padding: 8px 22px; background: none; color: var(--t4ink);
+  font: 600 12.5px Karla, Manrope, sans-serif; cursor: pointer;
+}
+.br7-read-pill:disabled, .br7-readcard button:disabled { opacity: .4; cursor: default; }
+.br7-readfoot {
+  position: absolute; z-index: 57; width: 480px; text-align: center; opacity: 0;
+  color: var(--t4ink); text-shadow: 0 1px 8px var(--t4bg);
+  transition: opacity .6s ease;
+}
+.br7-read-footline { font: italic 500 14.5px/1.6 Lora, serif; color: var(--t4ink2); text-wrap: pretty; }
+.br7-read-foottap { font: 700 10px Karla, Manrope, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: var(--t4cnt2); }

@@ -257,7 +257,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "sketch",
-            "task": "Compose a second-person character sketch of four to eight sentences, addressed to the user (\"You are…\"), from the role_models artifact. Anchor it on the primacy trait (weight it most) and the repeated traits. Quote the user's descriptor words rather than substituting synonyms. Show with concrete phrasing instead of abstract labels. If a perspective artifact is present, frame the traits as the solution the user constructed to the preoccupation it names — the way bravery solves fear. If two traits sit in tension, keep the tension visible rather than smoothing it over. Name explicitly how the anchor trait may also work against the user in their present situation — the admired strength read honestly as the very thing that can keep them stuck. Never add a trait the user did not state.\n",
+            "task": "Compose a second-person character sketch of four to eight sentences, addressed to the user (\"You are…\"), from the role_models artifact. Write it as two or three short paragraphs separated by blank lines — never one solid block. Anchor it on the primacy trait (weight it most) and the repeated traits. Quote the user's descriptor words rather than substituting synonyms. Show with concrete phrasing instead of abstract labels. If a perspective artifact is present, frame the traits as the solution the user constructed to the preoccupation it names — the way bravery solves fear. If two traits sit in tension, keep the tension visible rather than smoothing it over. Name explicitly how the anchor trait may also work against the user in their present situation — the admired strength read honestly as the very thing that can keep them stuck. That shadow-side reading applies ONLY to the admired anchor trait — never to the ways the user says they DIFFER from their models: a stated difference is a chosen divergence, how they define themselves apart, not a lack — unless their own wording marks it as one (\"haven't found … yet\"). Never recast a difference as something the user is missing or still searching for. Never add a trait the user did not state.\n",
             "model_tier": "large",
             "output_schema": {
               "type": "object",
@@ -642,7 +642,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
           },
           {
             "id": "restate",
-            "task": "Draft alternative one-sentence restatements of the goal, each assembled only from the user's own phrases.\n",
+            "task": "Compose the goal candidates — two or three ONE-SENTENCE restatements of what the user wants from this process. A candidate NAMES THE WANT: what the user wants to have, feel, or decide by the end — combining the opening request with what they said success looks like, assembled from their own phrases. Never copy a whole user message as a candidate; never use an acknowledgment (\"that's it\", \"yes\") or a bare feeling report as one. When the user's words name a problem or an unwanted feeling (\"I feel detached\"), the candidate treats it as the thing to change (\"work out the feeling of being detached\", \"stop feeling detached\") — never as if the problem itself were the wish. Connective words (find, get, stop, work out) may be added, and each sentence must read as a goal, never as a transcript line.\n",
             "model_tier": "small",
             "temperature": 0.2,
             "output_schema": {
@@ -663,7 +663,8 @@ export const PLAYBOOKS: Record<string, Playbook> =
               }
             },
             "validation": [
-              "Every content-bearing phrase in each candidate must appear verbatim in the transcript; connective words may be added."
+              "Every content-bearing phrase in each candidate must appear verbatim in the transcript; connective words may be added.",
+              "A candidate is never a verbatim copy of one whole user message."
             ]
           }
         ]
@@ -860,6 +861,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "extract",
+            "skip_when_mechanical": true,
             "task": "Structure the recollections in the order told — the three asked for, plus any extra story the user offered and asked to keep. For each: the full story, the feeling, the approved headline, and the headline's main verb. The story is the user's own telling, copied verbatim from the transcript message where they told it — never trimmed, never paraphrased, never merged with the interviewer's words. Feelings and headlines come only from the transcript: the feeling must be one the user actually named (null when none was named — never substitute a scene phrase or a thought), and the headline must be wording the user approved in conversation (null when a story never received one — never compose one yourself).\n",
             "model_tier": "small",
             "temperature": 0.2,
@@ -936,7 +938,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
           },
           {
             "id": "salience",
-            "task": "Record the first verb of the first recollection as told, and note in one sentence whether the three stories read as problem, then intensification, then resolution — or another order. No interpretation beyond that single observation.\n",
+            "task": "Record the first verb of the first recollection as told. Then, in one sentence, describe how the stories MOVE when read in the order told — name the actual movement in the user's terms, citing a word or image from each headline as evidence. If the movement differs from any expected pattern, say what is actually there; if the stories do not move, say so plainly. Never assert an arc the headlines do not show. No interpretation beyond that single observation.\n",
             "model_tier": "small",
             "temperature": 0.2,
             "output_schema": {
@@ -1024,7 +1026,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "more_prompt_i18n": {
             "ru": "Записано! А к чему ещё ты регулярно возвращаешься?"
           },
-          "extract_hint": "regular favorites the user keeps returning to — series or shows, games, YouTube channels, sites, podcasts, magazines",
+          "extract_hint": "regular favorites the user keeps returning to — ANY named thing they return to counts: series or shows, games, franchises, mythologies, YouTube channels, sites, blogs, podcasts, magazines, sports, fandoms, communities",
           "probe_prompt": "Series, games, channels, blogs, podcasts — anything you keep coming back to counts.",
           "probe_prompt_i18n": {
             "ru": "Сериалы, игры, каналы, блоги, подкасты — считается всё, к чему ты возвращаешься снова и снова."
@@ -1107,7 +1109,53 @@ export const PLAYBOOKS: Record<string, Playbook> =
       "induce": {
         "steps": [
           {
+            "id": "classify",
+            "only_when_mechanical": true,
+            "task": "For each favorite the user named in the conversation, classify what kind of thing it is — assign its medium from the enum. Title must be exactly the name as the user gave it. Classify only; never invent, merge, or drop a favorite.\n",
+            "model_tier": "small",
+            "temperature": 0,
+            "output_schema": {
+              "type": "object",
+              "required": [
+                "mediums"
+              ],
+              "properties": {
+                "mediums": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "title",
+                      "medium"
+                    ],
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "medium": {
+                        "type": "string",
+                        "enum": [
+                          "tv",
+                          "series",
+                          "game",
+                          "youtube",
+                          "website",
+                          "magazine",
+                          "journal",
+                          "newsletter",
+                          "podcast",
+                          "other"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
             "id": "extract",
+            "skip_when_mechanical": true,
             "task": "Structure the favorites with their attractions in the order named. Attractions come only from what the user actually said about that favorite — anywhere in the transcript, parentheticals included; when the user never stated an attraction for a favorite, leave its attractions as an empty array. Never infer one, and never reuse another favorite's attraction. Keep social pulls ('my friends play it') distinct from attraction to the thing itself — record each exactly as stated, never converting one into the other.\n",
             "model_tier": "small",
             "temperature": 0.2,
@@ -1277,7 +1325,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "extract",
-            "task": "Structure the story exactly as the user told it. similarity_to_self records only what the user answered to the bridge question — null when they declined or it was never asked. Never infer the similarity yourself.\n",
+            "task": "Structure the story exactly as the user told it. Name the protagonist properly: when the user refers to the hero only by pronoun (\"he\", \"she\"), take the name from the title they gave or from their own telling — the name of the story they mention may identify its hero — and never record a bare pronoun as the protagonist when the user's material names them. Never invent a name the user's material does not contain. similarity_to_self records only what the user answered to the bridge question — null when they declined or it was never asked. Never infer the similarity yourself.\n",
             "model_tier": "small",
             "temperature": 0.2,
             "output_schema": {
@@ -1530,6 +1578,23 @@ export const PLAYBOOKS: Record<string, Playbook> =
                 }
               }
             }
+          },
+          {
+            "id": "summarize",
+            "task": "Compose the portrait in miniature — four to six second-person sentences tracing the whole arc of the portrait above: the question they came with, the problem they keep facing, the self they built, where it thrives, the script, the advice, the future move. Quote the user's strongest verbatim phrases (their headlines, their motto) where they carry the arc. No new claims — only what the portrait itself says, condensed. Second person, warm, no jargon.\n",
+            "model_tier": "large",
+            "output_schema": {
+              "type": "object",
+              "required": [
+                "portrait_summary"
+              ],
+              "properties": {
+                "portrait_summary": {
+                  "type": "string",
+                  "description": "Four to six sentences — the whole portrait, in miniature, ending on the future move."
+                }
+              }
+            }
           }
         ]
       },
@@ -1548,6 +1613,9 @@ export const PLAYBOOKS: Record<string, Playbook> =
             "full_portrait"
           ],
           "properties": {
+            "portrait_summary": {
+              "type": "string"
+            },
             "movements": {
               "type": "array"
             },
@@ -1589,6 +1657,41 @@ export const PLAYBOOKS: Record<string, Playbook> =
           "If the user has no motto, composing one right now is fully valid — the book treats a saying created in the moment as equally revealing.",
           "Do not interpret the motto during the conversation; collect only."
         ],
+        "form": {
+          "mode": "slots",
+          "solo": true,
+          "entity_label": "Motto",
+          "entity_label_i18n": {
+            "ru": "Девиз"
+          },
+          "count": 1,
+          "story_hint": "their favorite saying or motto — a proverb, a lyric, a family phrase, or one made up on the spot",
+          "more_prompt": "Noted.",
+          "more_prompt_i18n": {
+            "ru": "Записано."
+          },
+          "fewer_prompt": "Making one up right now is fully valid — the advice you would put on a card for yourself at this moment. Even a few words count.",
+          "fewer_prompt_i18n": {
+            "ru": "Придумать девиз прямо сейчас — совершенно нормально. Это совет, который ты написал бы себе на карточке. Даже пара слов считается."
+          },
+          "probe_prompt": "A saying you remember hearing that stuck with you counts too — a proverb, a lyric, something a coach once said.",
+          "probe_prompt_i18n": {
+            "ru": "Считается и просто присказка, которую ты когда-то услышал и запомнил, — пословица, строчка из песни, слова тренера."
+          },
+          "slots": [
+            {
+              "id": "saying",
+              "kind": "story"
+            },
+            {
+              "id": "origin",
+              "prompt": "Where does that one come from — or when does it usually come to mind?",
+              "prompt_i18n": {
+                "ru": "Откуда он у тебя — или когда обычно приходит на ум?"
+              }
+            }
+          ]
+        },
         "stages": [
           {
             "id": "elicit",
@@ -1629,6 +1732,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "extract",
+            "skip_when_mechanical": true,
             "task": "Record the motto exactly as stated, with its origin if given.",
             "model_tier": "small",
             "temperature": 0.2,
@@ -1722,7 +1826,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "read",
-            "task": "Compose the user's perspective on their current transition from the early_recollections artifact. Treat the first recollection as a possible précis of the present problem stated in the counseling goal; weigh the first verb heavily; when the user gave several recollections, read them as a sequence (often problem, intensification, resolution — note if the order differs); when the user gave a single memory with several headlines, the headlines are alternative titles for that one memory — never narrate them as separate memories. Use the user's own headlines as leitmotifs and quote them exactly. Address the user in the second person. If early_recollections is absent, infer the preoccupation from the role models instead: the admired characteristics are solutions, so name the problem they solve (bravery implies fear, independence implies dependence). Never diagnose; frame everything as a perspective the user may recognize — or correct.\n",
+            "task": "Compose the user's perspective on their current transition from the early_recollections artifact. Treat the first recollection as a possible précis of the present problem stated in the counseling goal; weigh the first verb heavily; when the user gave several recollections, read them as a sequence and describe the actual movement across them, citing their own headline words as evidence — never assume a canonical order; when the user gave a single memory with several headlines, the headlines are alternative titles for that one memory — never narrate them as separate memories. Use the user's own headlines as leitmotifs and quote them exactly. Address the user in the second person. If early_recollections is absent, infer the preoccupation from the role models instead: the admired characteristics are solutions, so name the problem they solve (bravery implies fear, independence implies dependence). The ways the user says they DIFFER from their models are not deficits: a stated difference is a chosen divergence — how they define themselves apart — unless their own wording marks a lack (\"haven't found … yet\"); never recast a difference as something missing. State the problem and the vantage only — how the self answers it belongs to later steps (the character sketch and the portrait); do not write the resolution here. Never diagnose; frame everything as a perspective the user may recognize — or correct.\n",
             "model_tier": "large",
             "output_schema": {
               "type": "object",
@@ -1821,6 +1925,10 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "analyze",
+            "consistency": {
+              "n": 3,
+              "field": "riasec"
+            },
             "task": "From the favorite_media artifact, describe the user's preferred occupational settings along the book's four dimensions — the places they want to be in, the people they want around them, the problems they prefer to address, and the procedures they like to use. Ground every dimension in the user's stated attractions and quote their words where they carry the meaning. Assign RIASEC codes fresh, from the stated attractions alone, using only the book's definitions: R Realistic (mechanical, outdoor, making and repairing), I Investigative (scientific, analytic, solving mysteries), A Artistic (creative, aesthetic, performing), S Social (caring, conversational, educational), E Enterprising (managerial, political, persuasive), C Conventional (office, organizing, systematized). The code follows the user's stated attraction, never a title's genre or your own reading of the medium: a science-fiction series loved because \"the shows are imaginative\" is A, even though science fiction sounds Investigative; when attraction and genre disagree, the attraction wins. Assign only the one or two dominant codes the attractions clearly express: never infer an additional code from intellectual tone, from analysis-flavored language in your own descriptions, or from the user's current studies, abilities, or achievements — attraction is the only evidence that counts. Treat social-company attractions ('my friends play it', 'we watch together') as evidence about the people the user wants around them — never as attraction to the activity's own content. Account for every attraction present in the media artifact: each one either contributes to a dimension or a code, or is set aside for a reason that is true — never assert an attraction was not stated when it was. Close with a short second-person niche statement — the kind of stage on which this user can perform themselves.\n",
             "model_tier": "small",
             "output_schema": {
@@ -2088,6 +2196,7 @@ export const PLAYBOOKS: Record<string, Playbook> =
         "steps": [
           {
             "id": "extract",
+            "skip_when_mechanical": true,
             "task": "Structure the models with descriptors in the order spoken. Guides are a different thing from models: a parent, or anyone else the user names whom the guardrails record as a guide rather than a role model, with the relationship they described. Someone listed as a model is never also a guide, and when no such person was named, guides is an empty array. Similarities and differences come only from the user's explicit comparison statements about THAT model — the answer they gave when asked about that model, a statement naming it, or a statement the user explicitly applied to all models together (record that one for each model). Never carry a comparison made about one model alone to another, however well it would fit. When a model was never compared in the transcript, leave its similarities and differences as empty arrays — never infer or paraphrase them from descriptors or other material.\n",
             "model_tier": "small",
             "temperature": 0.2,

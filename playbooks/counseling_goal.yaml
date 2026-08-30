@@ -176,8 +176,18 @@ induce:
 
     - id: restate
       task: >
-        Draft alternative one-sentence restatements of the goal, each assembled
-        only from the user's own phrases.
+        Compose the goal candidates — two or three ONE-SENTENCE restatements
+        of what the user wants from this process. A candidate NAMES THE WANT:
+        what the user wants to have, feel, or decide by the end — combining
+        the opening request with what they said success looks like, assembled
+        from their own phrases. Never copy a whole user message as a
+        candidate; never use an acknowledgment ("that's it", "yes") or a bare
+        feeling report as one. When the user's words name a problem or an
+        unwanted feeling ("I feel detached"), the candidate treats it as the
+        thing to change ("work out the feeling of being detached", "stop
+        feeling detached") — never as if the problem itself were the wish.
+        Connective words (find, get, stop, work out) may be added, and each
+        sentence must read as a goal, never as a transcript line.
       model_tier: small
       temperature: 0.2
       output_schema:
@@ -193,6 +203,7 @@ induce:
       validation:
         - Every content-bearing phrase in each candidate must appear verbatim in
           the transcript; connective words may be added.
+        - A candidate is never a verbatim copy of one whole user message.
 
 confirm:
   present: candidates

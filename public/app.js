@@ -1284,6 +1284,8 @@ async function exportPdf() {
     }
   }
   $("printDoc").innerHTML = parts.join("");
+  // Hyphenation (justified copy) needs the right dictionary.
+  $("printDoc").setAttribute("lang", lang === "ru" ? "ru" : "en");
 
   const name = `Career Nodes — ${who} — ${new Date().toISOString().slice(0, 10)}`;
   // Electron: printToPDF via the bridge — real selectable text with embedded

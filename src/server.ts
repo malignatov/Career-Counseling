@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { appendFile, mkdir } from "node:fs/promises";
 import { join, normalize } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
 import { loadPlaybook } from "./playbook.ts";
@@ -9,7 +10,7 @@ import { runPlaybookSession, runReviewSession, loadUpstream, saveArtifact } from
 import { buildJourney, profilePrefix, type PlaybookSource } from "./journey.ts";
 import { MAP_NODES } from "./map.ts";
 import {
-  authorizeLanguage, compiledPrompts, playbookPurpose, runInduce, stageOpening,
+  authorizeLanguage, compiledPrompts, hashStr, playbookPurpose, runInduce, stageOpening,
   type CardState, type ReviewAction, type SessionIO, type SessionLang,
 } from "./engine.ts";
 import {
@@ -145,7 +146,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (nodeParam && targets.length === 0) return json(res, 400, { error: "unknown node" });
     let removed = 0;
     for (const n of targets) {
-      for (const suffix of [".json", ".session.json", ".draft.json", ".transcript.json"]) {
+      for (const suffix of [".json", ".session.json", ".draft.json", ".prefetch.json", ".transcript.json"]) {
         if (await store.exists(`${n.id}${suffix}`)) {
           await store.remove(`${n.id}${suffix}`);
           removed++;
@@ -331,6 +332,82 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   res.end(readFileSync(filePath));
 }
 
+/* ── the induce log: one fingerprint line per induction (gitignored, local
+ * only) — the next "why did this change?" is a diff, not a debate. */
+async function appendInduceLog(entry: Record<string, unknown>): Promise<void> {
+  try {
+    await mkdir("logs", { recursive: true });
+    await appendFile("logs/induce.jsonl", JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n");
+  } catch { /* the log is a courtesy, never a blocker */ }
+}
+
+/* ── prefetch (Michael): the moment a node authorizes, the next derived node
+ * whose sources are all in place composes in the background — entering it
+ * presents the reading instantly. The draft carries its upstream fingerprint
+ * and is discarded on mismatch, so an amend upstream can never serve a stale
+ * reading. */
+const prefetching = new Set<string>();
+async function prefetchNext(store: Storage, llm: LlmAdapter, lang?: SessionLang): Promise<void> {
+  const silent: SessionIO = { say: () => {}, note: () => {}, ask: () => Promise.reject(new Error("prefetch never asks")),
+    logInduce: (e) => void appendInduceLog({ ...e, prefetch: true }) };
+  for (const n of MAP_NODES) {
+    const pb = tryPlaybook(n.id);
+    if (!pb) continue;
+    if (pb.elicit || !pb.induce?.steps?.length) continue; // conversations prefetch nothing
+    if (await store.read(`${pb.id}.json`) !== null) continue; // already authorized
+    if (pb.consumes.length === 0) continue;
+    const missing = [];
+    for (const dep of pb.consumes) if (await store.read(`${dep}.json`) === null) missing.push(dep);
+    if (missing.length) continue; // sources incomplete — fallback paths stay live, not prefetched
+    const upstream = await loadUpstream(pb, silent, store);
+    const upstreamHash = hashStr(JSON.stringify(upstream));
+    // Its own path: `.draft.json` is the practitioner's and reads as
+    // in_progress in the journey — a background compose must never wake a node.
+    const draftPath = `${pb.id}.prefetch.json`;
+    const existing = await store.read(draftPath);
+    if (existing !== null) {
+      try { if ((JSON.parse(existing) as { upstream_hash?: string }).upstream_hash === upstreamHash) return; }
+      catch { /* unreadable → recompute */ }
+    }
+    if (prefetching.has(pb.id)) return;
+    prefetching.add(pb.id);
+    try {
+      const draft = await runInduce(pb, llm, [], upstream, silent, undefined, lang);
+      await store.write(draftPath, JSON.stringify({ upstream_hash: upstreamHash, computed_at: new Date().toISOString(), draft }, null, 2));
+      console.log(`prefetched ${pb.id}`);
+    } catch (err) {
+      console.error(`prefetch ${pb.id} failed:`, err instanceof Error ? err.message : err);
+    } finally {
+      prefetching.delete(pb.id);
+    }
+    return; // one node per authorization — the next follows its own authorize
+  }
+}
+
+/* One-time migration: prefetch drafts briefly landed on the practitioner
+ * draft path and made their nodes read as in_progress (woke out of order).
+ * Move them home — a prefetch file is unmistakable by its upstream_hash. */
+async function migratePrefetchDrafts(): Promise<void> {
+  const prefixes = [""];
+  try { for (const entry of await rootStore.list("profiles")) prefixes.push(`profiles/${entry}/`); }
+  catch { /* no profiles dir */ }
+  for (const prefix of prefixes) {
+    for (const n of MAP_NODES) {
+      const path = `${prefix}${n.id}.draft.json`;
+      const raw = await rootStore.read(path);
+      if (raw === null) continue;
+      try {
+        const parsed = JSON.parse(raw) as { upstream_hash?: string };
+        if (typeof parsed.upstream_hash !== "string") continue; // a real practitioner draft
+        await rootStore.write(`${prefix}${n.id}.prefetch.json`, raw);
+        await rootStore.remove(path);
+        console.log(`migrated stray prefetch: ${path}`);
+      } catch { /* unreadable — leave it alone */ }
+    }
+  }
+}
+void migratePrefetchDrafts();
+
 const server = createServer((req, res) => {
   handle(req, res).catch((err: Error) => {
     const status = err.message === "bad id" || err.message.startsWith("bad profile") || err.message === "bad json body"
@@ -456,29 +533,42 @@ wss.on("connection", (ws, req) => {
 
   const pendingAsks: { resolve: (s: string) => void; reject: (e: Error) => void }[] = [];
   const pendingReviews: { resolve: (a: ReviewAction) => void; reject: (e: Error) => void }[] = [];
+  const reviewActQueue: ReviewAction[] = [];
+  let slotEdit: ((n: number, slot: string, value: string) => void) | null = null;
   let open = true;
 
   ws.on("message", (data) => {
     const msg = JSON.parse(String(data)) as {
       type: string; text?: string; action?: string; value?: string;
+      path?: string; n?: number; slot?: string;
       fields?: Record<string, string>;
     };
     if (msg.type === "answer") pendingAsks.shift()?.resolve(msg.text ?? "");
-    else if (msg.type === "review_action") {
+    else if (msg.type === "slot_edit") {
+      // The capture-time pencil: out-of-band, never an answer.
+      slotEdit?.(Number(msg.n ?? 0), String(msg.slot ?? ""), msg.value ?? "");
+    } else if (msg.type === "review_action") {
       // Mid-amend-conversation the engine awaits an *answer*; a surface that
       // still sends its notes as feedback (the modal's amend box) must keep
-      // working, so a pending ask absorbs feedback text.
-      if (msg.action === "feedback" && pendingAsks.length > 0) {
+      // working, so a pending ask absorbs feedback text. A FENCED amend
+      // (path present — the reading surface) is never conversation input.
+      if (msg.action === "feedback" && !msg.path && pendingAsks.length > 0) {
         pendingAsks.shift()?.resolve(msg.text ?? "");
         return;
       }
       const act: ReviewAction =
         msg.action === "feedback"
-          ? { action: "feedback", text: msg.text ?? "" }
-          : msg.action === "reprocess"
-            ? { action: "reprocess" }
-            : { action: "authorize", value: msg.value };
-      pendingReviews.shift()?.resolve(act);
+          ? { action: "feedback", text: msg.text ?? "", ...(msg.path ? { path: msg.path } : {}) }
+          : msg.action === "edit_field"
+            ? { action: "edit_field", path: msg.path ?? "", value: msg.value ?? "" }
+            : msg.action === "reprocess"
+              ? { action: "reprocess" }
+              : { action: "authorize", value: msg.value };
+      // An action landing while the engine is mid-apply (several pencil edits
+      // in one save) waits its turn instead of being dropped.
+      const pending = pendingReviews.shift();
+      if (pending) pending.resolve(act);
+      else reviewActQueue.push(act);
     }
   });
   ws.on("close", () => {
@@ -503,14 +593,20 @@ wss.on("connection", (ws, req) => {
       }),
     review: (payload) =>
       new Promise((resolve, reject) => {
-        pendingReviews.push({ resolve, reject });
         send({ type: "review", payload });
+        const queued = reviewActQueue.shift();
+        if (queued) resolve(queued);
+        else pendingReviews.push({ resolve, reject });
       }),
     // The capability handshake: cards go only to a surface that declared it
     // renders them — absent that, the engine keeps the classic interview
     // regardless of flags.
+    logInduce: (entry) => void appendInduceLog(entry),
     ...(url.searchParams.get("cards") === "1"
-      ? { cardState: (state: CardState) => send({ type: "card_state", state }) }
+      ? {
+        cardState: (state: CardState) => send({ type: "card_state", state }),
+        onSlotEdit: (fn: (n: number, slot: string, value: string) => void) => { slotEdit = fn; },
+      }
       : {}),
   };
 
@@ -523,6 +619,7 @@ wss.on("connection", (ws, req) => {
     .then((outcome) => {
       send({ type: "done", text: outcome });
       if (open) ws.close();
+      if (outcome === "authorized") void prefetchNext(store, getLlm(), lang);
     })
     .catch((err: Error) => {
       if (err.message !== "client disconnected") {

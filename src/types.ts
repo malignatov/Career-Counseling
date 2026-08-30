@@ -37,6 +37,15 @@ export interface InduceStep {
   temperature?: number;
   output_schema: Record<string, unknown>;
   validation?: string[];
+  /** Slots capture already holds this step's output per-slot — the step runs
+   * only for the classic (non-slots) interview path. */
+  skip_when_mechanical?: boolean;
+  /** The inverse: a step that exists only to refine the mechanical draft
+   * (e.g. medium classification) and has no place in the classic path. */
+  only_when_mechanical?: boolean;
+  /** Self-consistency: run the step n times at different temperatures and
+   * keep the run whose `field` value is most frequent (ties → coldest). */
+  consistency?: { n: number; field: string; temperatures?: number[] };
 }
 
 /** One input on an atomic capture card. Labels are playbook copy, translated
@@ -90,6 +99,13 @@ export interface FormSpec {
   /** What one entity is called in the card header (e.g. "Model"). */
   entity_label: string;
   entity_label_i18n?: Record<string, string>;
+  /** A single fixed-title object (the motto): the header is the bare label,
+   * never "Label 1/1". */
+  solo?: boolean;
+  /** What the story-classifier is listening for, when the first slot is
+   * story-kind ("their favorite saying or motto"). Defaults to the early
+   * childhood memory. */
+  story_hint?: string;
   count: number;
   /** Fewest entities the step accepts without a nudge (default: count). */
   min?: number;
@@ -168,6 +184,9 @@ export interface ExchangeEntry {
    * "amend_withdrawn" marks a request the user took back: it stays in the
    * record, because it was said, but never feeds a recompose. */
   phase?: "amend" | "amend_withdrawn";
+  /** A pencil edit of a captured slot: `text` is the new value, applied over
+   * the walked slot state on replay. Never a conversational turn. */
+  edit?: { n: number; slot: string };
 }
 
 export interface Artifact {

@@ -56,8 +56,10 @@ elicit:
     more_prompt_i18n:
       ru: Записано! А к чему ещё ты регулярно возвращаешься?
     extract_hint: >-
-      regular favorites the user keeps returning to — series or shows, games,
-      YouTube channels, sites, podcasts, magazines
+      regular favorites the user keeps returning to — ANY named thing they
+      return to counts: series or shows, games, franchises, mythologies,
+      YouTube channels, sites, blogs, podcasts, magazines, sports, fandoms,
+      communities
     probe_prompt: Series, games, channels, blogs, podcasts — anything you keep
       coming back to counts.
     probe_prompt_i18n:
@@ -131,7 +133,33 @@ elicit:
 
 induce:
   steps:
+    - id: classify
+      # Slots capture holds titles and attractions mechanically; the one thing
+      # a model still adds is the medium tag. Classification, not attribution.
+      only_when_mechanical: true
+      task: >
+        For each favorite the user named in the conversation, classify what
+        kind of thing it is — assign its medium from the enum. Title must be
+        exactly the name as the user gave it. Classify only; never invent,
+        merge, or drop a favorite.
+      model_tier: small
+      temperature: 0
+      output_schema:
+        type: object
+        required: [mediums]
+        properties:
+          mediums:
+            type: array
+            items:
+              type: object
+              required: [title, medium]
+              properties:
+                title: { type: string }
+                medium:
+                  type: string
+                  enum: [tv, series, game, youtube, website, magazine, journal, newsletter, podcast, other]
     - id: extract
+      skip_when_mechanical: true
       task: >
         Structure the favorites with their attractions in the order named.
         Attractions come only from what the user actually said about that

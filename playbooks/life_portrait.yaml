@@ -82,6 +82,28 @@ induce:
             description: The user's own load-bearing words woven into the
               portrait.
 
+    - id: summarize
+      # The portrait in miniature (Michael's ruling): the pieces were already
+      # authorized node by node, so the reading leads with the arc, not a
+      # re-read — the whole text unfolds on demand and goes to print whole.
+      task: >
+        Compose the portrait in miniature — four to six second-person
+        sentences tracing the whole arc of the portrait above: the question
+        they came with, the problem they keep facing, the self they built,
+        where it thrives, the script, the advice, the future move. Quote the
+        user's strongest verbatim phrases (their headlines, their motto) where
+        they carry the arc. No new claims — only what the portrait itself
+        says, condensed. Second person, warm, no jargon.
+      model_tier: large
+      output_schema:
+        type: object
+        required: [portrait_summary]
+        properties:
+          portrait_summary:
+            type: string
+            description: Four to six sentences — the whole portrait, in
+              miniature, ending on the future move.
+
 confirm:
   present: structured_review
   authorize_language: >
@@ -102,6 +124,7 @@ artifact:
     type: object
     required: [movements, full_portrait]
     properties:
+      portrait_summary: { type: string }
       movements: { type: array }
       full_portrait: { type: string }
       key_quotes: { type: array, items: { type: string } }

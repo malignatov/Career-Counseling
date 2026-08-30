@@ -34,6 +34,40 @@ elicit:
     - If the user has no motto, composing one right now is fully valid — the
       book treats a saying created in the moment as equally revealing.
     - Do not interpret the motto during the conversation; collect only.
+  # Atomic capture, slots mode: the motto is an authored object from the
+  # first word — the satellite block appears titled "Motto", the saying lands
+  # verbatim as its property, the origin as its one detail line.
+  form:
+    mode: slots
+    solo: true
+    entity_label: Motto
+    entity_label_i18n:
+      ru: Девиз
+    count: 1
+    story_hint: their favorite saying or motto — a proverb, a lyric, a family
+      phrase, or one made up on the spot
+    more_prompt: Noted.
+    more_prompt_i18n:
+      ru: Записано.
+    fewer_prompt: Making one up right now is fully valid — the advice you
+      would put on a card for yourself at this moment. Even a few words count.
+    fewer_prompt_i18n:
+      ru: Придумать девиз прямо сейчас — совершенно нормально. Это совет,
+        который ты написал бы себе на карточке. Даже пара слов считается.
+    probe_prompt: A saying you remember hearing that stuck with you counts
+      too — a proverb, a lyric, something a coach once said.
+    probe_prompt_i18n:
+      ru: Считается и просто присказка, которую ты когда-то услышал и
+        запомнил, — пословица, строчка из песни, слова тренера.
+    slots:
+      - id: saying
+        kind: story
+      - id: origin
+        prompt: Where does that one come from — or when does it usually come
+          to mind?
+        prompt_i18n:
+          ru: Откуда он у тебя — или когда обычно приходит на ум?
+
   stages:
     - id: elicit
       goal: One favorite saying or motto, in the user's exact wording.
@@ -62,6 +96,8 @@ elicit:
 induce:
   steps:
     - id: extract
+      # Slots capture holds saying/origin verbatim — classic path only.
+      skip_when_mechanical: true
       task: Record the motto exactly as stated, with its origin if given.
       model_tier: small
       temperature: 0.2

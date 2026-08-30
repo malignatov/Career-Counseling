@@ -154,6 +154,10 @@ elicit:
 induce:
   steps:
     - id: extract
+      # Slots capture already holds story/feeling/headline per recollection —
+      # the mechanical draft assembles them and this step stands down (classic
+      # interview path only).
+      skip_when_mechanical: true
       task: >
         Structure the recollections in the order told — the three asked for,
         plus any extra story the user offered and asked to keep. For each: the
@@ -207,10 +211,13 @@ induce:
           and must contain a verb.
     - id: salience
       task: >
-        Record the first verb of the first recollection as told, and note in
-        one sentence whether the three stories read as problem, then
-        intensification, then resolution — or another order. No interpretation
-        beyond that single observation.
+        Record the first verb of the first recollection as told. Then, in one
+        sentence, describe how the stories MOVE when read in the order told —
+        name the actual movement in the user's terms, citing a word or image
+        from each headline as evidence. If the movement differs from any
+        expected pattern, say what is actually there; if the stories do not
+        move, say so plainly. Never assert an arc the headlines do not show.
+        No interpretation beyond that single observation.
       model_tier: small
       temperature: 0.2
       output_schema:

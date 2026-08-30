@@ -41,17 +41,24 @@ induce:
         early_recollections artifact. Treat the first recollection as a
         possible précis of the present problem stated in the counseling goal;
         weigh the first verb heavily; when the user gave several
-        recollections, read them as a sequence (often problem,
-        intensification, resolution — note if the order differs); when the
+        recollections, read them as a sequence and describe the actual
+        movement across them, citing their own headline words as evidence —
+        never assume a canonical order; when the
         user gave a single memory with several headlines, the headlines are
         alternative titles for that one memory — never narrate them as
         separate memories. Use the user's own headlines as leitmotifs and
         quote them exactly. Address the user in the second person. If early_recollections
         is absent, infer the preoccupation from the role models instead: the
         admired characteristics are solutions, so name the problem they solve
-        (bravery implies fear, independence implies dependence). Never
-        diagnose; frame everything as a perspective the user may recognize —
-        or correct.
+        (bravery implies fear, independence implies dependence). The ways the
+        user says they DIFFER from their models are not deficits: a stated
+        difference is a chosen divergence — how they define themselves apart —
+        unless their own wording marks a lack ("haven't found … yet"); never
+        recast a difference as something missing. State the problem and the
+        vantage only — how the self answers it belongs to later steps (the
+        character sketch and the portrait); do not write the resolution here.
+        Never diagnose; frame everything as a perspective the user may
+        recognize — or correct.
       model_tier: large
       output_schema:
         type: object

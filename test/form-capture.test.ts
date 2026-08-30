@@ -474,3 +474,190 @@ test("a long ER story folds under its abstract; a short one prints in full", () 
   assert.ok(long.includes("br7-news-fold") && long.includes("Read the full story ▸"), "long story folds");
   assert.ok(long.includes("the load-bearing phrase"), "the abstract stays visible above the fold");
 });
+
+// ── the mechanical draft: slots capture assembles, no model re-derives ────
+
+import { applyMechanical, mechanicalDraft, slotsExchange, walkFormExchange } from "../src/engine.ts";
+
+test("mechanical draft: each role-model answer lands under its own label; guides and shared ride along", async () => {
+  const ex: ExchangeEntry[] = [
+    { speaker: "interviewer", text: "Hey — glad you're here.\n\n" + pb.elicit!.stages[0].opening.trim() },
+    { speaker: "user", text: "My mom" },
+    { speaker: "interviewer", text: "Mom clearly matters — I'll keep them close, as a guide. And besides your parents, who did you admire back then?" },
+    { speaker: "user", text: "Batman" },
+    { speaker: "interviewer", text: "What did you admire about them — what were they like, through your eyes back then?" },
+    { speaker: "user", text: "Super productive, honest about his feelings" },
+    { speaker: "interviewer", text: "How are you similar to them?" },
+    { speaker: "user", text: "I chose to be honest also" },
+    { speaker: "interviewer", text: "How are you different from them?" },
+    { speaker: "user", text: "I allow myself to rest and enjoy life." },
+    { speaker: "interviewer", text: "Looking at all of them together — is there something they share?" },
+    { speaker: "user", text: "They all persist" },
+  ];
+  const llm = namedLlm([{ names: ["Batman"], parents: [], no_more: false }]);
+  assert.equal(slotsExchange(pb, ex), true);
+  const walk = await walkFormExchange(pb, llm, ex);
+  assert.equal(walk.stories.length, 1);
+  assert.equal(walk.shared, "They all persist");
+  assert.deepEqual(walk.guides, [{ name: "Mom", relationship: "parent", descriptors: [] }]);
+  const mech = mechanicalDraft(pb, walk)!;
+  const models = mech.models as Record<string, unknown>[];
+  assert.equal(models.length, 1);
+  assert.equal(models[0].name, "Batman");
+  assert.deepEqual(models[0].descriptors, [{ text: "Super productive, honest about his feelings", spoken_order: 1 }]);
+  assert.deepEqual(models[0].similarities, ["I chose to be honest also"]);
+  assert.deepEqual(models[0].differences, ["I allow myself to rest and enjoy life."]);
+  assert.equal(mech.shared_by_all, "They all persist");
+});
+
+test("mechanical draft: media attractions carry the enrich answer; classify mediums merge by title", () => {
+  const walk = {
+    stories: [
+      { title: "Game of Thrones", values: { attractions: "the intrigue", enrich: "council scenes" }, complete: true },
+      { title: "Greek Mythology", values: { attractions: "the archetypes" }, complete: true },
+    ],
+    guides: [],
+  };
+  const mech = mechanicalDraft(mediaPb, walk)!;
+  const media = mech.media as Record<string, unknown>[];
+  assert.deepEqual(media[0].attractions, ["the intrigue", "council scenes"]);
+  assert.deepEqual(media[1].attractions, ["the archetypes"]);
+  const merged = applyMechanical(mediaPb, mech, {
+    mediums: [{ title: "game of thrones", medium: "series" }, { title: "Greek Mythology", medium: "other" }],
+  });
+  const out = merged.media as Record<string, unknown>[];
+  assert.equal(out[0].medium, "series");
+  assert.equal("mediums" in merged, false, "the raw classify output never reaches the draft");
+});
+
+test("mechanical draft: recollections map story/feeling/headline, honest nulls for the missing", () => {
+  const walk = {
+    stories: [
+      { values: { body: "My brother taught me to ride a bike.", feeling: "energized", headline: "Boy unlocks new opportunities" }, complete: true },
+      { values: { body: "Playing flute for cows while they graze" }, complete: false },
+    ],
+    guides: [],
+  };
+  const mech = mechanicalDraft(erPb, walk)!;
+  const recs = mech.recollections as Record<string, unknown>[];
+  assert.equal(recs[0].story, "My brother taught me to ride a bike.");
+  assert.equal(recs[0].feeling, "energized");
+  assert.equal(recs[0].headline, "Boy unlocks new opportunities");
+  assert.equal(recs[1].feeling, null);
+  assert.equal(recs[1].headline, null);
+  assert.equal(recs[1].order, 2);
+});
+
+test("slotsExchange: a conversational (non-slots) transcript is never mistaken for a slots run", () => {
+  const ex: ExchangeEntry[] = [
+    { speaker: "interviewer", text: "Who did you admire when you were six?" },
+    { speaker: "user", text: "Batman, mostly." },
+    { speaker: "interviewer", text: "Tell me more about what drew you to him?" },
+  ];
+  assert.equal(slotsExchange(pb, ex), false);
+});
+
+test("question gate: a headline with a trailing ask is answered, re-asked, and never captured", async () => {
+  const io = slotIo([
+    "My brother taught me to ride a bike. I fell in a puddle but stood up.",
+    "energized",
+    '"Boy unlocks new opportunities. It was not the first try" - what do you think?',
+    "Boy unlocks new opportunities. It was not the first try",
+    "/skip",
+  ]);
+  const llm = slotLlm([
+    { story: { stores: true, no_more: false } },
+    { verb: { has_verb: false, blank: false, to_interviewer: true } },
+    {}, // the converse-aside call (plain text, no schema) consumes one entry
+    { verb: { has_verb: true, blank: false, to_interviewer: false } },
+  ]);
+  const out = await runElicit(erPb, llm, io);
+  assert.equal(out.aborted, false);
+  const st1 = [...io.states].reverse().find((x) => x.n === 1)!;
+  assert.equal(st1.values.headline, "Boy unlocks new opportunities. It was not the first try");
+  assert.ok(!Object.values(st1.values).some((v) => String(v).includes("what do you think")),
+    "the question to the counselor never lands in a slot");
+  // The baked prompt was re-said after the aside, so the walker's attribution
+  // of the real answer stays sound.
+  const headlinePrompts = out.exchange.filter((e) => e.speaker === "interviewer" && e.text.startsWith("Now give this story a headline"));
+  assert.equal(headlinePrompts.length, 2);
+});
+
+test("pencil: an edit entry replays over the walked slot state and never reads as an answer", async () => {
+  const ex: ExchangeEntry[] = [
+    { speaker: "interviewer", text: "Hey — glad you're here.\n\n" + erPb.elicit!.stages[0].opening.trim() },
+    { speaker: "user", text: "My brother taught me to ride a bike." },
+    { speaker: "interviewer", text: "What did you feel in that moment?" },
+    // an edit arriving mid-ask must not be consumed as the feeling answer
+    { speaker: "user", text: "My brother taught me to ride a bike. I fell in a puddle.", edit: { n: 1, slot: "body" } },
+    { speaker: "user", text: "energized" },
+  ];
+  const walk = await walkFormExchange(erPb, slotLlm([]), ex);
+  assert.equal(walk.stories.length, 1);
+  assert.equal(walk.stories[0].values.body, "My brother taught me to ride a bike. I fell in a puddle.");
+  assert.equal(walk.stories[0].values.feeling, "energized");
+});
+
+import { runConfirm } from "../src/engine.ts";
+
+test("pencil at review: edit_field lands mechanically, schema-checked, no model call", async () => {
+  const draft = { recollections: [{ order: 1, story: "old words", scene_phrases: ["x"], feeling: "calm", headline: "Boy Rides", headline_verb: "rides" }], first_verb_of_first_story: "taught", sequence_reading: "s" };
+  const acts: unknown[] = [
+    { action: "edit_field", path: "recollections.0.feeling", value: "energized" },
+    { action: "authorize" },
+  ];
+  const io = {
+    say: () => {}, note: () => {}, ask: async () => "",
+    review: async () => acts.shift(),
+  } as never;
+  const out = await runConfirm(erPb, draft, io, async () => { throw new Error("no reinduce for a pencil edit"); });
+  assert.equal((out.recollections as Record<string, unknown>[])[0].feeling, "energized");
+  assert.equal((out.recollections as Record<string, unknown>[])[0].headline, "Boy Rides", "untouched fields stay");
+});
+
+import { filterCandidates } from "../src/engine.ts";
+
+test("candidate gate: raw turns, acknowledgments and fragments never reach the picker", () => {
+  const ex: ExchangeEntry[] = [
+    { speaker: "user", text: "I feel detached from my software development work" },
+    { speaker: "user", text: "That's it!" },
+  ];
+  const out = filterCandidates([
+    "I feel detached from my software development work",
+    "That's it!",
+    "Это всё",
+    "Short",
+    "Find the job titles and industries I need to check — and feel attached to the work again",
+  ], ex);
+  assert.deepEqual(out, ["Find the job titles and industries I need to check — and feel attached to the work again"]);
+});
+
+test("motto: a solo object from the first word — saying verbatim, origin the detail", async () => {
+  const mottoPb = PLAYBOOKS.motto;
+  const io = slotIo(["Не откладывай на завтра", "Бабушка так говорила"]);
+  const llm = slotLlm([{ story: { stores: true, no_more: false } }]);
+  const out = await runElicit(mottoPb, llm, io);
+  const st = [...io.states].reverse().find((x) => x.n === 1)!;
+  assert.equal(st.heading, "Motto", "solo header — never Motto 1/1");
+  assert.equal(st.values.saying, "Не откладывай на завтра");
+  assert.equal(st.values.origin, "Бабушка так говорила");
+  assert.equal(st.complete, true);
+  const mech = mechanicalDraft(mottoPb, out.formWalk!)!;
+  assert.equal(mech.motto, "Не откладывай на завтра");
+  assert.equal(mech.origin, "Бабушка так говорила");
+  assert.equal(mech.when_it_surfaces, null);
+});
+
+test("pencil: the entity's name is editable — the edit replays over the re-pulled title", async () => {
+  const ex: ExchangeEntry[] = [
+    { speaker: "interviewer", text: "Hey — glad you're here.\n\n" + pb.elicit!.stages[0].opening.trim() },
+    { speaker: "user", text: "Btaman" },
+    { speaker: "interviewer", text: "What did you admire about them — what were they like, through your eyes back then?" },
+    { speaker: "user", text: "Never gives up" },
+    { speaker: "user", text: "Batman", edit: { n: 1, slot: "title" } },
+  ];
+  const llm = namedLlm([{ names: ["Btaman"], parents: [], no_more: false }]);
+  const walk = await walkFormExchange(pb, llm, ex);
+  assert.equal(walk.stories[0].title, "Batman", "the corrected name wins over the re-pulled mention");
+  assert.equal(walk.stories[0].values.admire, "Never gives up");
+});
